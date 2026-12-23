@@ -1,0 +1,31 @@
+MIT License
+
+Copyright (c) 2026 Rocko Talking Studio contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+Limits and UNVERIFIED items:
+- Nothing here has been run, tested, saved or installed. The 24 KB cap was estimated by eye and not measured.
+- UNVERIFIED: the MuseTalk flags in `runner.build_cmd` (`--inference_config`, `--result_dir`, `--bbox_shift`, `--fps`, the `task_0` config shape), and the output location (any `*.mp4` under the result dir).
+- UNVERIFIED: the `PyYAML==6.0.2` pin, `min_vram_mb` 8192, the weights layout (any non-empty `data/runtime/src/models`), and MuseTalk's licence.
+- I read the manifest `handler` as the string `"python"`. The host may expect a different form.
+- I assumed `db_path` is `<app>/data/app.db`, so the app folder is `Path(db_path).parent.parent`.
+- On timeout or failure the runner ends only the direct child process, not any grandchildren.
+- Output schemas include optional `ok` and `error` fields so that error returns fit. `bbox_shift` is limited to ±50 and `fps` to 1–60 by my choice.

@@ -1,0 +1,148 @@
+"""SQLite access for talk_* tables. Each change bumps the host watermark in the same transaction."""
+import contextlib, hashlib, json, re, sqlite3, time, uuid
+from pathlib import Path
+
+REF = re.compile(r"^(|sha256:[0-9a-f]{64})$")
+DDL = (
+    "CREATE TABLE IF NOT EXISTS talk_sessions(id TEXT PRIMARY KEY,name TEXT NOT NULL,status TEXT NOT NULL,"
+    "avatar_ref TEXT NOT NULL,audio_ref TEXT NOT NULL,script TEXT NOT NULL,bbox_shift INTEGER NOT NULL,"
+    "fps INTEGER NOT NULL,revision INTEGER NOT NULL,created_ns INTEGER NOT NULL,updated_ns INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS talk_renders(id TEXT PRIMARY KEY,session_id TEXT NOT NULL,status TEXT NOT NULL,"
+    "relative_path TEXT NOT NULL DEFAULT '',sha256 TEXT NOT NULL DEFAULT '',bytes INTEGER NOT NULL DEFAULT 0,"
+    "created_at INTEGER NOT NULL)",
+)
+FIELDS = ("name", "avatar_ref", "audio_ref", "script", "bbox_shift", "fps")
+COLS = "id,name,status,revision,avatar_ref,audio_ref,script,bbox_shift,fps"
+
+
+class Fail(Exception):
+    def __init__(self, code, message, **extra):
+        super().__init__(message)
+        self.code, self.message, self.extra = code, message, extra
+
+
+def connect(db_path, read_only=False):
+    if read_only:
+        c = sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
+    else:
+        c = sqlite3.connect(str(db_path), timeout=10, isolation_level=None)
+    c.row_factory = sqlite3.Row
+    return c
+
+
+def has_tables(c):
+    return c.execute("SELECT 1 FROM sqlite_master WHERE name='talk_sessions'").fetchone() is not None
+
+
+@contextlib.contextmanager
+def tx(c):
+    c.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+    except BaseException:
+        c.execute("ROLLBACK")
+        raise
+    c.execute("COMMIT")
+
+
+def bump(c, what):
+    now = time.time_ns()
+    r = c.execute("SELECT state_json FROM app_state WHERE id=1").fetchone()
+    if r is None:
+        c.execute("INSERT INTO app_state(id,state_json,state_revision,updated_at_ns) VALUES(1,'{}',0,?)", (now,))
+        st = {}
+    else:
+        try:
+            st = json.loads(r[0] or "{}")
+        except ValueError:
+            st = {}
+    if not isinstance(st, dict):
+        st = {}
+    st["talk"] = {"last": what, "at_ns": now}
+    c.execute("UPDATE app_state SET state_json=?,state_revision=state_revision+1,updated_at_ns=? WHERE id=1",
+              (json.dumps(st), now))
+
+
+def sha256_file(p):
+    d = hashlib.sha256()
+    with Path(p).open("rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            d.update(b)
+    return d.hexdigest()
+
+
+def inbox(app, ref):
+    """Return (path, None) for a hash-verified inbox file, else (None, problem)."""
+    h = ref[7:]
+    for p in sorted((app / "data" / "inbox").glob(h + ".*")):
+        if p.is_file() and not p.is_symlink():
+            if sha256_file(p) == h:
+                return p, None
+            return None, "hash mismatch for " + p.name
+    return None, "file missing in data/inbox"
+
+
+def list_sessions(c):
+    if not has_tables(c):
+        return []
+    rows = c.execute("SELECT id,name,status,revision FROM talk_sessions ORDER BY updated_ns DESC LIMIT 200")
+    return [dict(r) for r in rows]
+
+
+def get(c, sid):
+    r = c.execute("SELECT %s FROM talk_sessions WHERE id=?" % COLS, (sid,)).fetchone() if has_tables(c) else None
+    if r is None:
+        raise Fail("talk.not_found", "session not found")
+    return dict(r)
+
+
+def save(c, a):
+    now, sid = time.time_ns(), a.get("session_id")
+    vals = [a[k] for k in FIELDS]
+    with tx(c):
+        for s in DDL:
+            c.execute(s)
+        if sid:
+            r = c.execute("SELECT revision FROM talk_sessions WHERE id=?", (sid,)).fetchone()
+            if r is None:
+                raise Fail("talk.not_found", "session not found")
+            exp = a.get("expected_revision")
+            if exp is not None and exp != r["revision"]:
+                raise Fail("talk.revision_conflict", "session changed since it was loaded",
+                           current_revision=r["revision"])
+            rev = r["revision"] + 1
+            c.execute("UPDATE talk_sessions SET name=?,avatar_ref=?,audio_ref=?,script=?,bbox_shift=?,fps=?,"
+                      "revision=?,updated_ns=? WHERE id=?", vals + [rev, now, sid])
+        else:
+            sid, rev = uuid.uuid4().hex[:16], 1
+            c.execute("INSERT INTO talk_sessions(id,name,avatar_ref,audio_ref,script,bbox_shift,fps,status,"
+                      "revision,created_ns,updated_ns) VALUES(?,?,?,?,?,?,?,'draft',?,?,?)",
+                      [sid] + vals + [rev, now, now])
+        bump(c, "session_save")
+    return sid, rev
+
+
+def new_render(c, sid):
+    rid = uuid.uuid4().hex[:16]
+    with tx(c):
+        c.execute("INSERT INTO talk_renders(id,session_id,status,created_at) VALUES(?,?, 'running',?)",
+                  (rid, sid, int(time.time())))
+        c.execute("UPDATE talk_sessions SET status='rendering' WHERE id=?", (sid,))
+        bump(c, "render_start")
+    return rid
+
+
+def finish(c, rid, sid, ok, rel="", sha="", size=0):
+    with tx(c):
+        c.execute("UPDATE talk_renders SET status=?,relative_path=?,sha256=?,bytes=? WHERE id=?",
+                  ("done" if ok else "failed", rel, sha, size, rid))
+        c.execute("UPDATE talk_sessions SET status=? WHERE id=?", ("rendered" if ok else "failed", sid))
+        bump(c, "render_done" if ok else "render_failed")
+
+
+def list_renders(c):
+    if not has_tables(c) or not c.execute("SELECT 1 FROM sqlite_master WHERE name='talk_renders'").fetchone():
+        return []
+    rows = c.execute("SELECT id,session_id,status,relative_path,sha256,created_at FROM talk_renders "
+                     "ORDER BY created_at DESC,rowid DESC LIMIT 200")
+    return [dict(r) for r in rows]

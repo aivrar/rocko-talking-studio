@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Rocko Talking Studio</title>
+  <link rel="stylesheet" href="shell.css">
+  <style>
+    .grid { display: grid; grid-template-columns: 300px 1fr; gap: var(--gap); padding: var(--pad); flex: 1 1 auto; overflow: auto; }
+    body[data-mode="compact"] .grid, body[data-mode="short"] .grid { grid-template-columns: 1fr; }
+    .stack { display: flex; flex-direction: column; gap: 10px; }
+    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
+    .item { border: 1px solid var(--border); border-radius: var(--radius); padding: 8px; display: flex; justify-content: space-between; align-items: center; cursor: pointer; }
+    .item.selected { border-color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div id="shell-status" class="notice" hidden></div>
+    <header class="bar">
+      <strong>Rocko Talking Studio</strong>
+      <span id="rt-pill" class="pill">Checking MuseTalk…</span>
+      <button id="btn-refresh" class="btn" type="button">Refresh</button>
+      <button id="btn-runtime" class="btn" type="button">MuseTalk Setup</button>
+    </header>
+    <div id="banner" class="notice" hidden></div>
+
+    <main class="grid">
+      <section class="panel stack">
+        <div class="row" style="justify-content:space-between">
+          <strong>Sessions</strong>
+          <button id="btn-new" class="btn" type="button">+ New</button>
+        </div>
+        <div id="session-list" class="stack"></div>
+        <hr style="border:0;border-top:1px solid var(--border);width:100%">
+        <strong>Renders (VME Ready)</strong>
+        <div id="render-list" class="stack"></div>
+      </section>
+
+      <section class="panel stack">
+        <strong>Lip-Sync Session Editor</strong>
+        <label class="field">Session Name <input id="s-name" class="field" placeholder="e.g. Intro Presenter Clip"></label>
+        <div class="row">
+          <label class="field grow">Avatar Video/Image CAS Ref (sha256:…) <input id="s-avatar" class="field" placeholder="Optional sha256:... from data/inbox/"></label>
+          <label class="field grow">TTS / Speech Audio CAS Ref (sha256:…) <input id="s-audio" class="field" placeholder="Optional sha256:... from native TTS"></label>
+        </div>
+        <label class="field">Dialogue Script (for native Chatterbox / F5 / Fish TTS reference)
+          <textarea id="s-script" class="field" rows="4" placeholder="Write or paste spoken lines here…"></textarea>
+        </label>
+        <div class="row">
+          <label class="field grow">BBox Shift (-50..50) <input id="s-bbox" class="field" type="number" min="-50" max="50" value="0"></label>
+          <label class="field grow">FPS (1..60) <input id="s-fps" class="field" type="number" min="1" max="60" value="25"></label>
+        </div>
+        <div class="row">
+          <button id="btn-save" class="btn btn-primary" type="button">Save Session</button>
+          <button id="btn-preflight" class="btn" type="button">Run Preflight</button>
+        </div>
+        <div id="issues" class="stack"></div>
+      </section>
+    </main>
+
+    <aside id="drawer-rt" class="drawer" hidden>
+      <div class="row" style="justify-content:space-between">
+        <strong>TMElyralab/MuseTalk Isolated Runtime</strong>
+        <button id="close-rt" class="btn" type="button">Close</button>
+      </div>
+      <div id="rt-box" class="stack"></div>
+    </aside>
+  </div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
