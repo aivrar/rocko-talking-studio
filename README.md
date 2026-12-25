@@ -1,20 +1,68 @@
-# Rocko Talking Studio
+<div align="center">
+  <a href="https://agentrocko.com/">
+    <img src="docs/assets/hero.png" alt="Rocko Talking Studio — Official Agent Rocko App" width="100%" />
+  </a>
 
-[![Agent Rocko App](https://img.shields.io/badge/Agent%20Rocko-App%20v1.5-3159ff?style=flat-square)](https://github.com/aivrar/AgentRocko)
-[![License: MIT](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square)](LICENSE)
+  <h1>Rocko Talking Studio</h1>
 
-Audio-driven lip-sync talking-head video studio for [**Agent Rocko**](https://github.com/aivrar/AgentRocko) ([agentrocko.com](https://agentrocko.com)), wrapping [`TMElyralab/MuseTalk`](https://github.com/TMElyralab/MuseTalk) with native TTS integration and Video & Motion Editor (VME) handoff.
+  <p><strong>Audio-driven lip-sync talking-head video studio for Agent Rocko wrapping TMElyralab/MuseTalk with native TTS and VME timeline handoff.</strong></p>
 
-## Features
+  <p>
+    <a href="https://github.com/aivrar/rocko-talking-studio/releases/latest"><img src="https://img.shields.io/github/v/release/aivrar/rocko-talking-studio?style=flat-square&color=3159ff" alt="Latest Release" /></a>
+    <a href="https://github.com/aivrar/AgentRocko"><img src="https://img.shields.io/badge/Agent%20Rocko-App%20v1.5-3159ff?style=flat-square" alt="Agent Rocko App" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-22c55e?style=flat-square" alt="MIT License" /></a>
+    <a href="https://github.com/aivrar/rocko-talking-studio/wiki"><img src="https://img.shields.io/badge/docs-Wiki-0ea5e9?style=flat-square" alt="App Wiki" /></a>
+  </p>
+
+  <p>
+    <a href="https://github.com/aivrar/AgentRocko"><strong>Agent Rocko Hub</strong></a> ·
+    <a href="https://agentrocko.com/"><strong>Website</strong></a> ·
+    <a href="https://agentrocko.com/manual/"><strong>User Manual</strong></a> ·
+    <a href="https://github.com/aivrar/rocko-talking-studio/wiki"><strong>App Wiki</strong></a> ·
+    <a href="https://github.com/aivrar/rocko-talking-studio/releases"><strong>Releases (<code>v0.1.0</code>)</strong></a> ·
+    <a href="https://agentrocko.com/projects/#rocko-apps"><strong>All 7 Rocko Apps</strong></a>
+  </p>
+</div>
+
+---
+
+## What It Does
+
+**Rocko Talking Studio** (`v0.1.0`) brings local lip-synced talking-head video rendering into [**Agent Rocko**](https://github.com/aivrar/AgentRocko) by wrapping [`TMElyralab/MuseTalk`](https://github.com/TMElyralab/MuseTalk):
 
 - **Avatar + Speech to Lip-Sync Video:** Combine any portrait image or avatar clip with local TTS or recorded audio to render realistic lip-synced MP4 videos.
-- **Built for Agent Rocko's Creative Pipeline:** Generate narration with Agent Rocko's native TTS studio, render the talking head via GPU-leased `lipsync_render` background jobs, and hand the verified MP4 straight into VME.
+- **Built for Agent Rocko's Creative Pipeline:** Generate voice narration with Agent Rocko's native Chatterbox/Kokoro TTS studio, render the talking head via GPU-leased `lipsync_render` background jobs, and hand the verified MP4 straight into Agent Rocko's Video & Motion Editor (VME).
 - **Isolated GPU Runtime:** Installs cleanly with minimal host dependencies; MuseTalk, PyTorch, and CUDA remain opt-in and isolated inside the app's own `data/runtime/` directory.
 
 ## Install in Agent Rocko
 
-1. Open [**Agent Rocko**](https://github.com/aivrar/AgentRocko) → **Apps → Discover**.
-2. Search `rocko-talking-studio` (or `topic:agent-rocko-app`) and click **Install**.
+1. Download or launch [**Agent Rocko**](https://github.com/aivrar/AgentRocko/releases/latest) ([agentrocko.com](https://agentrocko.com/)).
+2. Open **Apps → Discover**, search `rocko-talking-studio` (or `topic:agent-rocko-app`), and click **Install**.
 3. Click **Open in Canvas** to set up the MuseTalk runtime and start rendering talking-head clips.
 
-Learn more at [agentrocko.com](https://agentrocko.com) · [Agent Rocko](https://github.com/aivrar/AgentRocko).
+## Agent Tools Exposed
+
+`session_list`, `session_get`, `session_save`, `preflight`, `lipsync_render`, `render_list`, `runtime_status`.
+
+---
+
+## Part of the Agent Rocko Ecosystem
+
+This app is built for [**Agent Rocko**](https://github.com/aivrar/AgentRocko) — an open-source, MIT-licensed local-first multi-agent AI desktop workspace for Windows and Linux. Install any official app directly from **Apps → Discover** inside Agent Rocko or browse [`topic:agent-rocko-app`](https://github.com/topics/agent-rocko-app).
+
+| Project | Version | What It Does | Links |
+| --- | --- | --- | --- |
+| [**Agent Rocko**](https://github.com/aivrar/AgentRocko) | **Core Hub** | Local-first multi-agent AI desktop workspace (Windows & Linux), Canvas apps & GPU creative studios | [Website](https://agentrocko.com/) · [Wiki](https://github.com/aivrar/AgentRocko/wiki) · [Windows `.exe`](https://github.com/aivrar/AgentRocko/releases/latest) |
+| [**Rocko App Manager**](https://github.com/aivrar/rocko-app-manager) | `v1.2.0` | Starter hub & visual App Builder — pin apps, wrap GitHub repos, design `rocko-app.json` blueprints | [Wiki](https://github.com/aivrar/rocko-app-manager/wiki) · [Releases](https://github.com/aivrar/rocko-app-manager/releases) |
+| [**Rocko DAW**](https://github.com/aivrar/rocko-daw) | `v0.2.3` | AI-native multi-track DAW — Web Audio synth, piano roll, MIDI, FluidSynth WAV, ACE Music V1 Flash | [Wiki](https://github.com/aivrar/rocko-daw/wiki) · [Releases](https://github.com/aivrar/rocko-daw/releases) |
+| [**Rocko 3D Studio**](https://github.com/aivrar/rocko-3d-studio) | `v0.1.0` | Image-to-3D GLB/PBR asset generator wrapping `microsoft/TRELLIS.2` with Canvas 3D preview | [Wiki](https://github.com/aivrar/rocko-3d-studio/wiki) · [Releases](https://github.com/aivrar/rocko-3d-studio/releases) |
+| [**Rocko LoRA Studio**](https://github.com/aivrar/rocko-lora-studio) | `v0.1.0` | Flux, Wan 2.1, and SDXL LoRA training studio wrapping `ostris/ai-toolkit` with captioning | [Wiki](https://github.com/aivrar/rocko-lora-studio/wiki) · [Releases](https://github.com/aivrar/rocko-lora-studio/releases) |
+| **Rocko Talking Studio** *(this app)* | `v0.1.0` | Audio-driven lip-sync talking-head video studio wrapping `TMElyralab/MuseTalk` + native TTS | [Wiki](https://github.com/aivrar/rocko-talking-studio/wiki) · [Releases](https://github.com/aivrar/rocko-talking-studio/releases) |
+| [**Rocko Torrent**](https://github.com/aivrar/rocko-torrent) | `v0.1.0` | BitTorrent & open-weight AI model downloader — PirateFace, NostrFace, AcademicTorrents, magnets & optional seeding | [Wiki](https://github.com/aivrar/rocko-torrent/wiki) · [Releases](https://github.com/aivrar/rocko-torrent/releases) |
+| [**Rocko Train Studio**](https://github.com/aivrar/rocko-train-studio) | `v0.1.0` | Full-spectrum local trainer — LLM QLoRA/GRPO, VLM, ACE-Step 1.5, TTS, Whisper, diffusion & GGUF export | [Wiki](https://github.com/aivrar/rocko-train-studio/wiki) · [Releases](https://github.com/aivrar/rocko-train-studio/releases) |
+
+> **Explore more:** [agentrocko.com](https://agentrocko.com/) · [User Manual](https://agentrocko.com/manual/) · [All Projects](https://agentrocko.com/projects/) · [Rocko Apps Guide](https://github.com/aivrar/AgentRocko/wiki/Rocko-Apps)
+
+## License
+
+MIT — see [LICENSE](LICENSE).
