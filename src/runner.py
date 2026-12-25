@@ -63,7 +63,10 @@ def render(app, avatar, audio, bbox, fps, rid, gpu_device, progress, timeout=350
                HF_HOME=c + "/hf", TORCH_HOME=c + "/torch", PIP_CACHE_DIR=c + "/pip",
                HF_HUB_OFFLINE="1", PYTHONNOUSERSITE="1")
     if gpu_device not in (None, ""):
-        env["CUDA_VISIBLE_DEVICES"] = str(gpu_device)
+        raw_dev = str(gpu_device).strip()
+        cleaned = raw_dev[5:] if raw_dev.lower().startswith("cuda:") else raw_dev
+        if cleaned:
+            env["CUDA_VISIBLE_DEVICES"] = cleaned
     t0 = time.monotonic()
     with (logs / (rid + ".log")).open("wb") as log:
         try:

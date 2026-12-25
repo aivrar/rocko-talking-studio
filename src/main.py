@@ -119,6 +119,7 @@ def lipsync_render(a, ctx):
             dest = outdir / (rid + vid.suffix)
             shutil.move(str(vid), str(dest))
             sha, size = store.sha256_file(dest), dest.stat().st_size
+            shutil.rmtree(app / "data" / "work" / rid, ignore_errors=True)
         except BaseException:
             store.finish(c, rid, sid, False)
             raise

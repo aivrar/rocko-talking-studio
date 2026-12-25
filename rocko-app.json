@@ -1,5 +1,5 @@
 {"schema_version":1,"app_id":"rocko-talking-studio","name":"Rocko Talking Studio","version":"0.1.0","description":"Talking-head lip-sync videos with MuseTalk in an app-local isolated runtime.","tier":2,"uses_rocko_components":[],"isolate_from_shared":true,
-"python":{"version":"3.14.7","entrypoint":"src/main.py","requirements":["PyYAML==6.0.3"]},
+"python":{"version":"3.14.7","entrypoint":"src/main.py","requirements":[]},
 "resources":{"gpu":false,"min_vram_mb":8192,"max_timeout_seconds":3600},
 "ui":{"entrypoint":"ui/index.html"},
 "tools":[

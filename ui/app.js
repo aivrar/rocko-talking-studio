@@ -140,6 +140,7 @@ $('btn-save').addEventListener('click', async () => {
       payload.expected_revision = selected.revision;
     }
     const r = await api('session_save', payload);
+    selected = { ...(selected || {}), ...payload, id: r.session_id, revision: r.revision };
     banner(`Saved session ${r.session_id} (rev ${r.revision}).`);
     await refresh();
   } catch (e) {
