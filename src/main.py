@@ -1,10 +1,13 @@
-"""Rocko Talking Studio backend: wraps TMElyralab/MuseTalk. Never prints."""
-import shutil, sys
+"""Rocko Talking Studio backend: plans and runs MuseTalk and LivePortrait. Never prints."""
+import json
+import shutil
+import sys
+import time
 from contextlib import closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import runner, store  # noqa: E402
+import portrait, runner, store  # noqa: E402
 from store import Fail  # noqa: E402
 
 
@@ -15,6 +18,8 @@ def app_dir(ctx):
 def need_write(ctx):
     if ctx.get("read_only"):
         raise Fail("talk.read_only", "app is in read-only mode")
+    if Path(ctx["db_path"]).resolve().drive.upper() == "C:":
+        raise Fail("talk.unsafe_path", "Writes require an app workspace off the system drive")
 
 
 def _sid(a):
@@ -49,9 +54,26 @@ def input_issues(app, s):
     return out
 
 
-def session_list(a, ctx):
+def _list_page(a, ctx, key, load):
+    offset = a.get("offset", 0)
+    if type(offset) is not int or not 0 <= offset <= 200:
+        raise Fail("talk.invalid_argument", "offset must be an integer 0..200")
     with _ro(ctx) as c:
-        return {"ok": True, "sessions": store.list_sessions(c)}
+        rows = load(c, offset)
+    items = []
+    result = {"ok": True, key: items}
+    remaining = 35000 - len(json.dumps(result))
+    for row in rows:
+        remaining -= len(json.dumps(row)) + 2
+        if remaining < 0:
+            result["next_offset"] = offset + len(items)
+            break
+        items.append(row)
+    return result
+
+
+def session_list(a, ctx):
+    return _list_page(a, ctx, "sessions", store.list_sessions)
 
 
 def session_get(a, ctx):
@@ -65,7 +87,7 @@ def session_save(a, ctx):
     if not isinstance(name, str) or not 1 <= len(name.strip()) <= 120:
         raise Fail("talk.invalid_argument", "name must be 1..120 characters")
     for k in ("avatar_ref", "audio_ref"):
-        if not isinstance(a.get(k), str) or not store.REF.match(a[k]):
+        if not isinstance(a.get(k), str) or not store.REF.fullmatch(a[k]):
             raise Fail("talk.invalid_argument", k + " must be '' or sha256:<64 hex>")
     if not isinstance(a.get("script"), str) or len(a["script"]) > 5000:
         raise Fail("talk.invalid_argument", "script must be text up to 5000 characters")
@@ -80,13 +102,72 @@ def session_save(a, ctx):
     return {"ok": True, "session_id": sid, "revision": rev}
 
 
+def _issue(message):
+    return {"level": "error", "message": message}
+
+
+def _portrait_inputs(app, session, engine, driving_ref, live):
+    avatar, avatar_problem = portrait.media(app, session["avatar_ref"], "Still portrait", portrait.IMAGE_SUFFIXES)
+    driving, driving_problem = portrait.media(app, driving_ref, "Driving video", portrait.VIDEO_SUFFIXES)
+    issues = [_issue("Missing: " + missing) for missing in live["missing"]]
+    issues.extend(_issue(problem) for problem in (avatar_problem, driving_problem) if problem)
+    audio = None
+    if engine == "combined":
+        _, missing = runner.runtime(app)
+        issues.extend(_issue("Missing: " + item) for item in missing)
+        audio, problem = portrait.media(app, session["audio_ref"], "Speech audio")
+        if problem:
+            issues.append(_issue(problem))
+    return avatar, driving, audio, issues
+
+
 def preflight(a, ctx):
     app = app_dir(ctx)
+    engine = portrait.engine(a, "musetalk")
     with _ro(ctx) as c:
         s = store.get(c, _sid(a))
-    _, miss = runner.runtime(app)
-    issues = [{"level": "error", "message": "Missing: " + m} for m in miss] + input_issues(app, s)
-    return {"ok": True, "ready": not any(i["level"] == "error" for i in issues), "issues": issues}
+    live = portrait.status(app)
+    if engine == "musetalk":
+        _, miss = runner.runtime(app)
+        issues = [_issue("Missing: " + m) for m in miss] + input_issues(app, s)
+    else:
+        driving_ref, _ = portrait.recipe(a)
+        _, _, _, issues = _portrait_inputs(app, s, engine, driving_ref, live)
+    return {"ok": True, "ready": not any(i["level"] == "error" for i in issues),
+            "issues": issues, "liveportrait": live}
+
+
+def _publish(c, app, sid, ctx, render_video):
+    def progress(p, m):
+        try:
+            ctx["report_progress"](p, m)
+        except Exception:
+            pass
+
+    outdir = runner.local_path(app, "data", "outputs")
+    runner.local_path(app, "data", "work")
+    outdir.mkdir(parents=True, exist_ok=True)
+    rid = store.new_render(c, sid)
+    dest = outdir / (rid + ".mp4")
+    moved = False
+    try:
+        vid = render_video(rid, progress)
+        sha, size = store.sha256_file(vid), vid.stat().st_size
+        if not size:
+            raise Fail("talk.render_failed", "Engine produced an empty video")
+        vid.replace(dest)
+        moved = True
+        rel = dest.relative_to(app).as_posix()
+        store.finish(c, rid, sid, True, rel, sha, size)
+    except BaseException:
+        if moved:
+            dest.unlink(missing_ok=True)
+        store.finish(c, rid, sid, False)
+        raise
+    finally:
+        shutil.rmtree(app / "data" / "work" / rid, ignore_errors=True)
+    progress(100, "done")
+    return {"ok": True, "render_id": rid, "relative_path": rel, "sha256": sha, "bytes": size}
 
 
 def lipsync_render(a, ctx):
@@ -104,43 +185,71 @@ def lipsync_render(a, ctx):
             raise Fail("talk.gpu_required", "no GPU lease; run lipsync_render as a GPU job")
         avatar, _ = store.inbox(app, s["avatar_ref"])
         audio, _ = store.inbox(app, s["audio_ref"])
-        rid = store.new_render(c, sid)
 
-        def progress(p, m):
-            try:
-                ctx["report_progress"](p, m)
-            except Exception:
-                pass
+        def render_video(rid, progress):
+            return runner.render(app, avatar, audio, s["bbox_shift"], s["fps"], rid, ctx.get("gpu_device"), progress)
 
-        try:
-            vid = runner.render(app, avatar, audio, s["bbox_shift"], s["fps"], rid, ctx.get("gpu_device"), progress)
-            outdir = app / "data" / "outputs"
-            outdir.mkdir(parents=True, exist_ok=True)
-            dest = outdir / (rid + vid.suffix)
-            shutil.move(str(vid), str(dest))
-            sha, size = store.sha256_file(dest), dest.stat().st_size
-            shutil.rmtree(app / "data" / "work" / rid, ignore_errors=True)
-        except BaseException:
-            store.finish(c, rid, sid, False)
-            raise
-        rel = dest.relative_to(app).as_posix()
-        store.finish(c, rid, sid, True, rel, sha, size)
-        progress(100, "done")
-    return {"ok": True, "render_id": rid, "relative_path": rel, "sha256": sha, "bytes": size}
+        return _publish(c, app, sid, ctx, render_video)
+
+
+def portrait_animate(a, ctx):
+    app, sid = app_dir(ctx), _sid(a)
+    engine = portrait.engine(a)
+    if engine == "musetalk":
+        raise Fail("talk.invalid_argument", "Use lipsync_render for MuseTalk-only jobs")
+    driving_ref, motion = portrait.recipe(a)
+    mode = a.get("mode", "plan")
+    if mode not in ("plan", "render"):
+        raise Fail("talk.invalid_argument", "mode must be plan or render")
+    if mode == "render":
+        need_write(ctx)
+
+    with _ro(ctx) as c:
+        s = store.get(c, sid)
+    live = portrait.status(app)
+    avatar, driving, audio, issues = _portrait_inputs(app, s, engine, driving_ref, live)
+    stages = [portrait.ENGINE]
+    plan = {"session_id": sid, "revision": s["revision"], "avatar_ref": s["avatar_ref"],
+            "driving_ref": driving_ref, "motion": motion, "stages": stages}
+    if engine == "combined":
+        stages.append("musetalk")
+        plan.update(audio_ref=s["audio_ref"], fps=s["fps"], bbox_shift=s["bbox_shift"])
+    if mode == "plan":
+        return {"ok": True, "engine": engine, "ready": not issues, "issues": issues, "plan": plan}
+    if issues:
+        if any(i["message"].startswith("Missing: ") for i in issues):
+            raise Fail("runtime.missing", "Check preflight for missing runtime files")
+        raise Fail("talk.not_ready", "; ".join(i["message"] for i in issues))
+    if not ctx.get("gpu_lease_id"):
+        raise Fail("talk.gpu_required", "no GPU lease; run portrait_animate as a GPU job")
+
+    def render_video(rid, progress):
+        start = time.monotonic()
+        gpu = ctx.get("gpu_device")
+        if engine == "combined":
+            vid = portrait.render(app, avatar, driving, motion, rid, gpu, lambda p, m: progress(p // 2, m))
+            remaining = max(1, 3500 - int(time.monotonic() - start))
+            return runner.render(app, vid, audio, s["bbox_shift"], s["fps"], rid, gpu,
+                                 lambda p, m: progress(50 + p // 2, m), timeout=remaining)
+        return portrait.render(app, avatar, driving, motion, rid, gpu, progress)
+
+    with closing(store.connect(ctx["db_path"])) as c:
+        return {"engine": engine, **_publish(c, app, sid, ctx, render_video)}
 
 
 def render_list(a, ctx):
-    with _ro(ctx) as c:
-        return {"ok": True, "renders": store.list_renders(c)}
+    return _list_page(a, ctx, "renders", store.list_renders)
 
 
 def runtime_status(a, ctx):
-    _, miss = runner.runtime(app_dir(ctx))
-    return {"ok": True, "ready": not miss, "missing": miss, "steps": runner.STEPS}
+    app = app_dir(ctx)
+    _, miss = runner.runtime(app)
+    return {"ok": True, "ready": not miss, "missing": miss, "steps": runner.STEPS,
+            "liveportrait": portrait.status(app)}
 
 
 TOOLS = {f.__name__: f for f in (session_list, session_get, session_save, preflight,
-                                 lipsync_render, render_list, runtime_status)}
+                                 lipsync_render, render_list, runtime_status, portrait_animate)}
 
 
 def invoke(tool, arguments, context):
@@ -148,8 +257,11 @@ def invoke(tool, arguments, context):
         fn = TOOLS.get(tool)
         if fn is None:
             raise Fail("talk.unknown_tool", "unknown tool: %s" % str(tool)[:60])
-        return fn(arguments or {}, context)
+        result = fn(arguments or {}, context)
+        if len(json.dumps(result)) >= 36000:
+            raise Fail("talk.response_too_large", "Response exceeds the size limit")
+        return result
     except Fail as e:
-        return {"ok": False, "error": {"code": e.code, "message": e.message, **e.extra}}
+        return {"ok": False, "error": {"code": e.code, "message": e.message[:300], **e.extra}}
     except Exception as e:
         return {"ok": False, "error": {"code": "talk.internal", "message": e.__class__.__name__ + ": " + str(e)[:300]}}

@@ -73,8 +73,13 @@ def sha256_file(p):
 
 def inbox(app, ref):
     """Return (path, None) for a hash-verified inbox file, else (None, problem)."""
+    if not isinstance(ref, str) or not ref or not REF.fullmatch(ref):
+        return None, "invalid inbox reference"
+    folder = app / "data" / "inbox"
+    if folder.resolve() != folder:
+        return None, "inbox must be inside the app"
     h = ref[7:]
-    for p in sorted((app / "data" / "inbox").glob(h + ".*")):
+    for p in sorted(folder.glob(h + ".*")):
         if p.is_file() and not p.is_symlink():
             if sha256_file(p) == h:
                 return p, None
@@ -82,10 +87,11 @@ def inbox(app, ref):
     return None, "file missing in data/inbox"
 
 
-def list_sessions(c):
+def list_sessions(c, offset=0):
     if not has_tables(c):
         return []
-    rows = c.execute("SELECT id,name,status,revision FROM talk_sessions ORDER BY updated_ns DESC LIMIT 200")
+    rows = c.execute("SELECT id,name,status,revision FROM talk_sessions ORDER BY updated_ns DESC, id LIMIT ? OFFSET ?",
+                     (max(0, 200 - offset), offset))
     return [dict(r) for r in rows]
 
 
@@ -136,13 +142,15 @@ def finish(c, rid, sid, ok, rel="", sha="", size=0):
     with tx(c):
         c.execute("UPDATE talk_renders SET status=?,relative_path=?,sha256=?,bytes=? WHERE id=?",
                   ("done" if ok else "failed", rel, sha, size, rid))
-        c.execute("UPDATE talk_sessions SET status=? WHERE id=?", ("rendered" if ok else "failed", sid))
+        active = c.execute("SELECT 1 FROM talk_renders WHERE session_id=? AND status='running'", (sid,)).fetchone()
+        status = "rendering" if active else ("rendered" if ok else "failed")
+        c.execute("UPDATE talk_sessions SET status=? WHERE id=?", (status, sid))
         bump(c, "render_done" if ok else "render_failed")
 
 
-def list_renders(c):
+def list_renders(c, offset=0):
     if not has_tables(c) or not c.execute("SELECT 1 FROM sqlite_master WHERE name='talk_renders'").fetchone():
         return []
     rows = c.execute("SELECT id,session_id,status,relative_path,sha256,created_at FROM talk_renders "
-                     "ORDER BY created_at DESC,rowid DESC LIMIT 200")
+                     "ORDER BY created_at DESC,rowid DESC LIMIT ? OFFSET ?", (max(0, 200 - offset), offset))
     return [dict(r) for r in rows]

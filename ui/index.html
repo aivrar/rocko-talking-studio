@@ -12,6 +12,8 @@
     .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
     .item { border: 1px solid var(--border); border-radius: var(--radius); padding: 8px; display: flex; justify-content: space-between; align-items: center; cursor: pointer; }
+    [hidden] { display: none !important; }
+    #motion-fields { border: 1px solid var(--border); border-radius: var(--radius); min-width: 0; }
     .item.selected { border-color: var(--accent); }
   </style>
 </head>
@@ -20,9 +22,9 @@
     <div id="shell-status" class="notice" hidden></div>
     <header class="bar">
       <strong>Rocko Talking Studio</strong>
-      <span id="rt-pill" class="pill">Checking MuseTalk…</span>
+      <span id="rt-pill" class="pill">Checking runtimes…</span>
       <button id="btn-refresh" class="btn" type="button">Refresh</button>
-      <button id="btn-runtime" class="btn" type="button">MuseTalk Setup</button>
+      <button id="btn-runtime" class="btn" type="button">Runtime Setup</button>
     </header>
     <div id="banner" class="notice" hidden></div>
 
@@ -39,30 +41,63 @@
       </section>
 
       <section class="panel stack">
-        <strong>Lip-Sync Session Editor</strong>
+        <strong>Portrait Session Editor</strong>
+        <label class="field">Animation Engine
+          <select id="s-engine" class="field">
+            <option value="musetalk">MuseTalk Lip-Sync</option>
+            <option value="liveportrait">LivePortrait Expression</option>
+            <option value="combined">Combined Pipeline</option>
+          </select>
+        </label>
         <label class="field">Session Name <input id="s-name" class="field" placeholder="e.g. Intro Presenter Clip"></label>
         <div class="row">
           <label class="field grow">Avatar Video/Image CAS Ref (sha256:…) <input id="s-avatar" class="field" placeholder="Optional sha256:... from data/inbox/"></label>
-          <label class="field grow">TTS / Speech Audio CAS Ref (sha256:…) <input id="s-audio" class="field" placeholder="Optional sha256:... from native TTS"></label>
+          <label id="audio-field" class="field grow">TTS / Speech Audio CAS Ref (sha256:…) <input id="s-audio" class="field" placeholder="Optional sha256:... from native TTS"></label>
         </div>
-        <label class="field">Dialogue Script (for native Chatterbox / F5 / Fish TTS reference)
+        <label id="script-field" class="field">Dialogue Script (for native Chatterbox / F5 / Fish TTS reference)
           <textarea id="s-script" class="field" rows="4" placeholder="Write or paste spoken lines here…"></textarea>
         </label>
-        <div class="row">
+        <div id="lipsync-fields" class="row">
           <label class="field grow">BBox Shift (-50..50) <input id="s-bbox" class="field" type="number" min="-50" max="50" value="0"></label>
           <label class="field grow">FPS (1..60) <input id="s-fps" class="field" type="number" min="1" max="60" value="25"></label>
         </div>
+        <fieldset id="motion-fields" class="stack" hidden>
+          <legend>LivePortrait Motion</legend>
+          <label class="field">Driving Video CAS Ref
+            <input id="s-driving" class="field" maxlength="71" placeholder="sha256:… from data/inbox">
+          </label>
+          <div class="row">
+            <label class="field grow">Motion Region
+              <select id="s-region" class="field">
+                <option value="all">Full Face and Head Pose</option>
+                <option value="pose">Head Pose</option>
+                <option value="exp">Facial Expression</option>
+                <option value="eyes">Eyes and Blink</option>
+                <option value="lip">Mouth and Smile</option>
+              </select>
+            </label>
+            <label class="field grow">Motion Strength
+              <input id="s-strength" class="field" type="number" min="0" max="2" step="any" value="1">
+            </label>
+          </div>
+          <div class="row">
+            <label><input id="s-eye" type="checkbox"> Eye Retargeting</label>
+            <label><input id="s-lip" type="checkbox"> Lip Retargeting</label>
+          </div>
+        </fieldset>
         <div class="row">
           <button id="btn-save" class="btn btn-primary" type="button">Save Session</button>
           <button id="btn-preflight" class="btn" type="button">Run Preflight</button>
+          <button id="btn-plan" class="btn" type="button" hidden>Plan Animation</button>
+          <button id="btn-render" class="btn" type="button">Render</button>
         </div>
-        <div id="issues" class="stack"></div>
+        <div id="issues" class="stack" aria-live="polite"></div>
       </section>
     </main>
 
     <aside id="drawer-rt" class="drawer" hidden>
       <div class="row" style="justify-content:space-between">
-        <strong>TMElyralab/MuseTalk Isolated Runtime</strong>
+        <strong>Optional GPU Runtimes</strong>
         <button id="close-rt" class="btn" type="button">Close</button>
       </div>
       <div id="rt-box" class="stack"></div>

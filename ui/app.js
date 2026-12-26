@@ -7,6 +7,7 @@ let host = null;
 let sessions = [];
 let renders = [];
 let selected = null;
+let runtime;
 
 function banner(msg, danger = false) {
   const el = $('banner');
@@ -26,43 +27,71 @@ async function api(tool, args = {}) {
 }
 
 async function refresh() {
-  const [sR, rR, rtR] = await Promise.all([api('session_list'), api('render_list'), api('runtime_status')]);
-  sessions = sR.sessions || [];
-  renders = rR.renders || [];
-  $('rt-pill').textContent = rtR.ready ? 'MuseTalk: Ready' : `MuseTalk: Optional (${(rtR.missing || []).length} missing)`;
-  renderRt(rtR);
+  [sessions, renders, runtime] = await Promise.all([
+    readList('session_list', 'sessions'), readList('render_list', 'renders'), api('runtime_status'),
+  ]);
+  syncEngine();
+  renderRt(runtime);
   renderSessions();
   renderRenders();
 }
 
+async function readList(tool, key) {
+  const items = [];
+  let offset = 0;
+  do {
+    const page = await api(tool, { offset });
+    items.push(...page[key]);
+    offset = page.next_offset;
+  } while (offset !== undefined);
+  return items;
+}
+
+const engineNames = {
+  musetalk: 'MuseTalk', liveportrait: 'LivePortrait', combined: 'Combined',
+};
+
+function syncEngine(clear = false) {
+  const engine = $('s-engine').value;
+  $('motion-fields').hidden = engine === 'musetalk';
+  $('btn-plan').hidden = engine === 'musetalk';
+  for (const id of ['audio-field', 'script-field', 'lipsync-fields']) {
+    $(id).hidden = engine === 'liveportrait';
+  }
+  if (runtime) {
+    const ready = {
+      musetalk: runtime.ready, liveportrait: runtime.liveportrait?.ready,
+      combined: runtime.ready && runtime.liveportrait?.ready,
+    };
+    $('rt-pill').textContent = engineNames[engine] + (ready[engine] ? ': Ready' : ': Setup Required');
+  }
+  if (clear) $('issues').replaceChildren();
+}
+
 function renderRt(rt) {
   const box = $('rt-box');
-  box.innerHTML = '';
-  const n = document.createElement('div');
-  n.className = 'notice';
-  n.textContent = rt.ready ? 'MuseTalk runtime and weights verified.' : 'Optional MuseTalk GPU runtime is not installed yet. Zero weights auto-download.';
-  box.appendChild(n);
-  if ((rt.missing || []).length) {
-    const ul = document.createElement('ul');
-    for (const m of rt.missing) {
-      const li = document.createElement('li');
-      li.textContent = m;
-      ul.appendChild(li);
+  box.replaceChildren();
+  for (const [label, status] of [['MuseTalk', rt], ['LivePortrait', rt.liveportrait]]) {
+    if (!status) continue;
+    const title = document.createElement('strong');
+    title.textContent = `${label} · ${status.ready ? 'Files Found' : 'Setup Required'}`;
+    box.append(title);
+    for (const [tag, items] of [['ul', status.missing], ['ol', status.steps]]) {
+      if (!items?.length) continue;
+      const list = document.createElement(tag);
+      for (const text of items) {
+        const item = document.createElement('li');
+        item.textContent = text;
+        list.append(item);
+      }
+      box.append(list);
     }
-    box.appendChild(ul);
   }
-  const ol = document.createElement('ol');
-  for (const s of rt.steps || []) {
-    const li = document.createElement('li');
-    li.textContent = s;
-    ol.appendChild(li);
-  }
-  box.appendChild(ol);
 }
 
 function renderSessions() {
   const box = $('session-list');
-  box.innerHTML = '';
+  box.replaceChildren();
   if (!sessions.length) {
     const d = document.createElement('div');
     d.style.color = 'var(--muted)';
@@ -71,8 +100,9 @@ function renderSessions() {
     return;
   }
   for (const s of sessions) {
-    const row = document.createElement('div');
-    row.className = 'item' + (selected?.id === s.id ? ' selected' : '');
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'btn item' + (selected?.id === s.id ? ' selected' : '');
     const l = document.createElement('div');
     l.textContent = s.name;
     const b = document.createElement('span');
@@ -80,7 +110,13 @@ function renderSessions() {
     b.textContent = `${s.status} · r${s.revision}`;
     row.append(l, b);
     row.addEventListener('click', async () => {
-      const full = (await api('session_get', { session_id: s.id })).session;
+      let full;
+      try {
+        full = (await api('session_get', { session_id: s.id })).session;
+      } catch (error) {
+        banner(error.message, true);
+        return;
+      }
       selected = full;
       $('s-name').value = full.name;
       $('s-avatar').value = full.avatar_ref;
@@ -88,6 +124,7 @@ function renderSessions() {
       $('s-script').value = full.script;
       $('s-bbox').value = String(full.bbox_shift);
       $('s-fps').value = String(full.fps);
+      resetMotion();
       renderSessions();
     });
     box.appendChild(row);
@@ -96,11 +133,11 @@ function renderSessions() {
 
 function renderRenders() {
   const box = $('render-list');
-  box.innerHTML = '';
+  box.replaceChildren();
   if (!renders.length) {
     const d = document.createElement('div');
     d.style.color = 'var(--muted)';
-    d.textContent = 'No lip-sync renders yet.';
+    d.textContent = 'No renders yet.';
     box.appendChild(d);
     return;
   }
@@ -123,6 +160,7 @@ $('btn-new').addEventListener('click', () => {
   $('s-script').value = '';
   $('s-bbox').value = '0';
   $('s-fps').value = '25';
+  resetMotion();
   renderSessions();
 });
 $('btn-save').addEventListener('click', async () => {
@@ -147,21 +185,83 @@ $('btn-save').addEventListener('click', async () => {
     banner(e.message, true);
   }
 });
-$('btn-preflight').addEventListener('click', async () => {
-  if (!selected) return banner('Select a saved session first.', true);
-  try {
-    const r = await api('preflight', { session_id: selected.id });
-    const box = $('issues');
-    box.innerHTML = '';
-    for (const iss of r.issues || []) {
-      const n = document.createElement('div');
-      n.className = 'notice';
-      if (iss.level === 'error') n.dataset.tone = 'danger';
-      n.textContent = `[${iss.level.toUpperCase()}] ${iss.message}`;
-      box.appendChild(n);
+function resetMotion() {
+  $('s-driving').value = '';
+  $('s-region').value = 'all';
+  $('s-strength').value = '1';
+  $('s-eye').checked = false;
+  $('s-lip').checked = false;
+  $('issues').replaceChildren();
+}
+
+$('s-engine').addEventListener('change', () => syncEngine(true));
+
+function jobOptions() {
+  if (!selected) throw new Error('Select or save a session first.');
+  const engine = $('s-engine').value;
+  const options = { session_id: selected.id, engine };
+  if (engine !== 'musetalk') {
+    if (!$('s-strength').reportValidity() || $('s-strength').value === '') {
+      throw new Error('Enter a motion strength between 0 and 2.');
     }
-  } catch (e) {
-    banner(e.message, true);
+    options.driving_ref = $('s-driving').value.trim();
+    options.motion = {
+      region: $('s-region').value, strength: $('s-strength').valueAsNumber,
+      eye_retargeting: $('s-eye').checked, lip_retargeting: $('s-lip').checked,
+    };
+  }
+  return options;
+}
+
+function showIssues(result, title) {
+  const box = $('issues');
+  box.replaceChildren();
+  const status = document.createElement('strong');
+  status.textContent = title;
+  box.append(status);
+  for (const issue of result.issues || []) {
+    const item = document.createElement('div');
+    item.className = 'notice';
+    if (issue.level === 'error') item.dataset.tone = 'danger';
+    item.textContent = issue.message;
+    box.append(item);
+  }
+}
+
+$('btn-preflight').addEventListener('click', async () => {
+  try {
+    const result = await api('preflight', jobOptions());
+    showIssues(result, result.ready ? 'Ready to render' : 'Preflight found missing requirements');
+  } catch (error) {
+    banner(error.message, true);
+  }
+});
+
+$('btn-plan').addEventListener('click', async () => {
+  try {
+    const result = await api('portrait_animate', { ...jobOptions(), mode: 'plan' });
+    const stages = result.plan.stages.map((stage) => engineNames[stage]).join(' → ');
+    showIssues(result, `${stages} · ${result.plan.motion.region} motion · rev ${result.plan.revision}`);
+  } catch (error) {
+    banner(error.message, true);
+  }
+});
+
+$('btn-render').addEventListener('click', async () => {
+  const button = $('btn-render');
+  button.disabled = true;
+  try {
+    const job = jobOptions();
+    banner(`Rendering with ${engineNames[job.engine]}…`);
+    const result = job.engine === 'musetalk'
+      ? await api('lipsync_render', { session_id: job.session_id })
+      : await api('portrait_animate', { ...job, mode: 'render' });
+    banner(`Video saved to ${result.relative_path} · SHA-256 ${result.sha256}`);
+    await refresh();
+  } catch (error) {
+    banner(error.message, true);
+  } finally {
+    button.disabled = false;
   }
 });
 

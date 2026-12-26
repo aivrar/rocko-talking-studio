@@ -5,6 +5,7 @@ const MAX_IN_FLIGHT = 4;
 const MAX_RATE_RETRIES = 2;
 const MAX_READY_RETRIES = 10;
 const INVOKE_TIMEOUT_MS = 75000;
+const RENDER_TIMEOUT_MS = 3_625_000;
 const encoder = typeof TextEncoder === 'function' ? new TextEncoder() : null;
 
 function byteLength(obj) {
@@ -100,7 +101,7 @@ export function connect(
         session_nonce: sessionNonce,
         request_id: requestId,
         tool: entry.tool,
-        arguments: entry.args,
+        arguments: entry.invokeArguments,
       };
       let size;
       try {
@@ -113,13 +114,15 @@ export function connect(
         entry.reject(makeError('bridge.too_large', `Message exceeds ${MAX_BYTES} bytes`, false));
         continue;
       }
+      const isRender = entry.tool === 'lipsync_render'
+        || (entry.tool === 'portrait_animate' && entry.invokeArguments.mode === 'render');
       const timer = setTimeout(() => {
         const active = inFlight.get(requestId);
         if (!active) return;
         inFlight.delete(requestId);
         active.entry.reject(makeError('bridge.timeout', 'Host invoke timed out', false));
         pump();
-      }, INVOKE_TIMEOUT_MS);
+      }, isRender ? RENDER_TIMEOUT_MS : INVOKE_TIMEOUT_MS);
       timer.unref?.();
       inFlight.set(requestId, { entry, timer });
       post(msg);
@@ -225,7 +228,7 @@ export function connect(
     applyMode();
   }
 
-  function invoke(tool, args = {}) {
+  function invoke(tool, invokeArguments = {}) {
     if (disposed) {
       return Promise.reject(makeError('bridge.disposed', 'Bridge has been disposed', false));
     }
@@ -239,7 +242,7 @@ export function connect(
         session_nonce: sessionNonce || '',
         request_id: 'r0_000000',
         tool,
-        arguments: args,
+        arguments: invokeArguments,
       });
     } catch (err) {
       return Promise.reject(makeError('bridge.serialize_error', err.message, false));
@@ -248,7 +251,7 @@ export function connect(
       return Promise.reject(makeError('bridge.too_large', `Message exceeds ${MAX_BYTES} bytes`, false));
     }
     return new Promise((resolve, reject) => {
-      queue.push({ tool, args, resolve, reject, retries: 0 });
+      queue.push({ tool, invokeArguments, resolve, reject, retries: 0 });
       pump();
     });
   }
