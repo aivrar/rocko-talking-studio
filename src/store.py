@@ -154,3 +154,9 @@ def list_renders(c, offset=0):
     rows = c.execute("SELECT id,session_id,status,relative_path,sha256,created_at FROM talk_renders "
                      "ORDER BY created_at DESC,rowid DESC LIMIT ? OFFSET ?", (max(0, 200 - offset), offset))
     return [dict(r) for r in rows]
+
+
+def has_active_renders(c):
+    if not has_tables(c) or not c.execute("SELECT 1 FROM sqlite_master WHERE name='talk_renders'").fetchone():
+        return False
+    return c.execute("SELECT 1 FROM talk_renders WHERE status='running' LIMIT 1").fetchone() is not None

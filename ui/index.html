@@ -10,11 +10,23 @@
     body[data-mode="compact"] .grid, body[data-mode="short"] .grid { grid-template-columns: 1fr; }
     .stack { display: flex; flex-direction: column; gap: 10px; }
     .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
+    .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
+    .pill[data-tone="ok"] { border-color: #22c55e; color: #22c55e; }
+    .pill[data-tone="busy"] { border-color: var(--accent); color: var(--accent); }
+    .pill[data-tone="danger"] { border-color: var(--danger); color: var(--danger); }
     .item { border: 1px solid var(--border); border-radius: var(--radius); padding: 8px; display: flex; justify-content: space-between; align-items: center; cursor: pointer; }
     [hidden] { display: none !important; }
     #motion-fields { border: 1px solid var(--border); border-radius: var(--radius); min-width: 0; }
     .item.selected { border-color: var(--accent); }
+    .engines-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap); }
+    body[data-mode="compact"] .engines-grid, body[data-mode="short"] .engines-grid { grid-template-columns: 1fr; }
+    .engine-card { border: 1px solid var(--border); border-radius: var(--radius); padding: var(--pad); background: var(--bg); display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+    .engine-meta { font-size: 12px; color: var(--muted); word-break: break-word; }
+    .engine-check { display: flex; align-items: flex-start; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer; }
+    .engine-check input { margin-top: 2px; flex: 0 0 auto; }
+    .btn-danger { border-color: var(--danger); color: var(--danger); }
+    .btn-danger:hover:not(:disabled) { border-color: var(--danger); background: rgba(248, 113, 113, 0.12); }
+    .log-view { margin: 0; padding: 8px; min-height: 84px; max-height: 170px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); color: var(--muted); font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-word; }
   </style>
 </head>
 <body>
@@ -24,6 +36,7 @@
       <strong>Rocko Talking Studio</strong>
       <span id="rt-pill" class="pill">Checking runtimes…</span>
       <button id="btn-refresh" class="btn" type="button">Refresh</button>
+      <button id="btn-engines" class="btn" type="button">Talking Engines</button>
       <button id="btn-runtime" class="btn" type="button">Runtime Setup</button>
     </header>
     <div id="banner" class="notice" hidden></div>
@@ -40,59 +53,126 @@
         <div id="render-list" class="stack"></div>
       </section>
 
-      <section class="panel stack">
-        <strong>Portrait Session Editor</strong>
-        <label class="field">Animation Engine
-          <select id="s-engine" class="field">
-            <option value="musetalk">MuseTalk Lip-Sync</option>
-            <option value="liveportrait">LivePortrait Expression</option>
-            <option value="combined">Combined Pipeline</option>
-          </select>
-        </label>
-        <label class="field">Session Name <input id="s-name" class="field" placeholder="e.g. Intro Presenter Clip"></label>
-        <div class="row">
-          <label class="field grow">Avatar Video/Image CAS Ref (sha256:…) <input id="s-avatar" class="field" placeholder="Optional sha256:... from data/inbox/"></label>
-          <label id="audio-field" class="field grow">TTS / Speech Audio CAS Ref (sha256:…) <input id="s-audio" class="field" placeholder="Optional sha256:... from native TTS"></label>
-        </div>
-        <label id="script-field" class="field">Dialogue Script (for native Chatterbox / F5 / Fish TTS reference)
-          <textarea id="s-script" class="field" rows="4" placeholder="Write or paste spoken lines here…"></textarea>
-        </label>
-        <div id="lipsync-fields" class="row">
-          <label class="field grow">BBox Shift (-50..50) <input id="s-bbox" class="field" type="number" min="-50" max="50" value="0"></label>
-          <label class="field grow">FPS (1..60) <input id="s-fps" class="field" type="number" min="1" max="60" value="25"></label>
-        </div>
-        <fieldset id="motion-fields" class="stack" hidden>
-          <legend>LivePortrait Motion</legend>
-          <label class="field">Driving Video CAS Ref
-            <input id="s-driving" class="field" maxlength="71" placeholder="sha256:… from data/inbox">
+      <div class="stack" style="min-width:0">
+        <section class="panel stack">
+          <strong>Portrait Session Editor</strong>
+          <label class="field">Animation Engine
+            <select id="s-engine" class="field">
+              <option value="musetalk">MuseTalk Lip-Sync</option>
+              <option value="liveportrait">LivePortrait Expression</option>
+              <option value="combined">Combined Pipeline</option>
+            </select>
           </label>
+          <label class="field">Session Name <input id="s-name" class="field" placeholder="e.g. Intro Presenter Clip"></label>
           <div class="row">
-            <label class="field grow">Motion Region
-              <select id="s-region" class="field">
-                <option value="all">Full Face and Head Pose</option>
-                <option value="pose">Head Pose</option>
-                <option value="exp">Facial Expression</option>
-                <option value="eyes">Eyes and Blink</option>
-                <option value="lip">Mouth and Smile</option>
-              </select>
-            </label>
-            <label class="field grow">Motion Strength
-              <input id="s-strength" class="field" type="number" min="0" max="2" step="any" value="1">
-            </label>
+            <label class="field grow">Avatar Video/Image CAS Ref (sha256:…) <input id="s-avatar" class="field" placeholder="Optional sha256:... from data/inbox/"></label>
+            <label id="audio-field" class="field grow">TTS / Speech Audio CAS Ref (sha256:…) <input id="s-audio" class="field" placeholder="Optional sha256:... from native TTS"></label>
           </div>
+          <label id="script-field" class="field">Dialogue Script (for native Chatterbox / F5 / Fish TTS reference)
+            <textarea id="s-script" class="field" rows="4" placeholder="Write or paste spoken lines here…"></textarea>
+          </label>
+          <div id="lipsync-fields" class="row">
+            <label class="field grow">BBox Shift (-50..50) <input id="s-bbox" class="field" type="number" min="-50" max="50" value="0"></label>
+            <label class="field grow">FPS (1..60) <input id="s-fps" class="field" type="number" min="1" max="60" value="25"></label>
+          </div>
+          <fieldset id="motion-fields" class="stack" hidden>
+            <legend>LivePortrait Motion</legend>
+            <label class="field">Driving Video CAS Ref
+              <input id="s-driving" class="field" maxlength="71" placeholder="sha256:… from data/inbox">
+            </label>
+            <div class="row">
+              <label class="field grow">Motion Region
+                <select id="s-region" class="field">
+                  <option value="all">Full Face and Head Pose</option>
+                  <option value="pose">Head Pose</option>
+                  <option value="exp">Facial Expression</option>
+                  <option value="eyes">Eyes and Blink</option>
+                  <option value="lip">Mouth and Smile</option>
+                </select>
+              </label>
+              <label class="field grow">Motion Strength
+                <input id="s-strength" class="field" type="number" min="0" max="2" step="any" value="1">
+              </label>
+            </div>
+            <div class="row">
+              <label><input id="s-eye" type="checkbox"> Eye Retargeting</label>
+              <label><input id="s-lip" type="checkbox"> Lip Retargeting</label>
+            </div>
+          </fieldset>
           <div class="row">
-            <label><input id="s-eye" type="checkbox"> Eye Retargeting</label>
-            <label><input id="s-lip" type="checkbox"> Lip Retargeting</label>
+            <button id="btn-save" class="btn btn-primary" type="button">Save Session</button>
+            <button id="btn-preflight" class="btn" type="button">Run Preflight</button>
+            <button id="btn-plan" class="btn" type="button" hidden>Plan Animation</button>
+            <button id="btn-render" class="btn" type="button">Render</button>
           </div>
-        </fieldset>
-        <div class="row">
-          <button id="btn-save" class="btn btn-primary" type="button">Save Session</button>
-          <button id="btn-preflight" class="btn" type="button">Run Preflight</button>
-          <button id="btn-plan" class="btn" type="button" hidden>Plan Animation</button>
-          <button id="btn-render" class="btn" type="button">Render</button>
-        </div>
-        <div id="issues" class="stack" aria-live="polite"></div>
-      </section>
+          <div id="issues" class="stack" aria-live="polite"></div>
+        </section>
+
+        <section id="engines-panel" class="panel stack" aria-labelledby="engines-heading">
+          <div class="row" style="justify-content:space-between">
+            <strong id="engines-heading">Talking Engines (1-Click Install)</strong>
+            <button id="btn-engines-refresh" class="btn" type="button">Check Install Status</button>
+          </div>
+          <div class="engine-meta">
+            Installs each upstream engine into its own isolated <code>data/runtime/&lt;backend&gt;/</code> folder off C: with temp/pip cache confined to <code>data/runtime/.tmp</code>.
+          </div>
+          <div class="engines-grid">
+            <article class="engine-card" data-backend="musetalk">
+              <div class="row" style="justify-content:space-between">
+                <strong>MuseTalk (Lip-Sync)</strong>
+                <div class="row">
+                  <span id="state-musetalk" class="pill">Checking…</span>
+                  <span id="phase-musetalk" class="pill">idle</span>
+                </div>
+              </div>
+              <div id="repo-musetalk" class="engine-meta">Repo: https://github.com/TMElyralab/MuseTalk.git · License: MIT</div>
+              <div id="lic-text-musetalk" class="engine-meta"></div>
+              <label class="engine-check">
+                <input id="lic-musetalk" type="checkbox">
+                <span>I accept the MuseTalk (MIT) upstream license &amp; model weight terms.</span>
+              </label>
+              <label class="engine-check">
+                <input id="torch-musetalk" type="checkbox" checked>
+                <span>Reuse system CUDA PyTorch (<code>--system-site-packages</code>)</span>
+              </label>
+              <div class="row">
+                <button id="btn-install-musetalk" class="btn btn-primary" type="button">Install MuseTalk</button>
+                <button id="btn-remove-musetalk" class="btn btn-danger" type="button">Remove</button>
+              </div>
+              <div id="meta-musetalk" class="engine-meta" aria-live="polite"></div>
+              <div id="err-musetalk" class="notice" data-tone="danger" hidden></div>
+              <pre id="log-musetalk" class="log-view" aria-label="MuseTalk installer log">No install logs yet.</pre>
+            </article>
+
+            <article class="engine-card" data-backend="liveportrait">
+              <div class="row" style="justify-content:space-between">
+                <strong>LivePortrait (Expression)</strong>
+                <div class="row">
+                  <span id="state-liveportrait" class="pill">Checking…</span>
+                  <span id="phase-liveportrait" class="pill">idle</span>
+                </div>
+              </div>
+              <div id="repo-liveportrait" class="engine-meta">Repo: https://github.com/KlingAIResearch/LivePortrait.git · License: MIT (code) + upstream model weight terms</div>
+              <div id="lic-text-liveportrait" class="engine-meta"></div>
+              <label class="engine-check">
+                <input id="lic-liveportrait" type="checkbox">
+                <span>I accept the LivePortrait (MIT code + upstream model weight terms).</span>
+              </label>
+              <label class="engine-check">
+                <input id="torch-liveportrait" type="checkbox" checked>
+                <span>Reuse system CUDA PyTorch (<code>--system-site-packages</code>)</span>
+              </label>
+              <div class="row">
+                <button id="btn-install-liveportrait" class="btn btn-primary" type="button">Install LivePortrait</button>
+                <button id="btn-remove-liveportrait" class="btn btn-danger" type="button">Remove</button>
+              </div>
+              <div id="meta-liveportrait" class="engine-meta" aria-live="polite"></div>
+              <div id="err-liveportrait" class="notice" data-tone="danger" hidden></div>
+              <pre id="log-liveportrait" class="log-view" aria-label="LivePortrait installer log">No install logs yet.</pre>
+            </article>
+          </div>
+        </section>
+      </div>
     </main>
 
     <aside id="drawer-rt" class="drawer" hidden>

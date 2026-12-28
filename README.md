@@ -5,7 +5,7 @@
 
   <h1>Rocko Talking Studio</h1>
 
-  <p><strong>Audio-driven lip-sync talking-head video studio for Agent Rocko wrapping TMElyralab/MuseTalk with native TTS and VME timeline handoff.</strong></p>
+  <p><strong>Audio-driven lip-sync and expressive portrait video studio for Agent Rocko with 1-click isolated MuseTalk &amp; LivePortrait installers, native TTS, and VME timeline handoff.</strong></p>
 
   <p>
     <a href="https://github.com/aivrar/rocko-talking-studio/releases/latest"><img src="https://img.shields.io/github/v/release/aivrar/rocko-talking-studio?style=flat-square&color=3159ff" alt="Latest Release" /></a>
@@ -19,36 +19,37 @@
     <a href="https://agentrocko.com/"><strong>Website</strong></a> ·
     <a href="https://agentrocko.com/manual/"><strong>User Manual</strong></a> ·
     <a href="https://github.com/aivrar/rocko-talking-studio/wiki"><strong>App Wiki</strong></a> ·
-    <a href="https://github.com/aivrar/rocko-talking-studio/releases"><strong>Releases (<code>v0.2.1</code>)</strong></a> ·
+    <a href="https://github.com/aivrar/rocko-talking-studio/releases"><strong>Releases (<code>v0.3.0</code>)</strong></a> ·
     <a href="https://agentrocko.com/projects/#rocko-apps"><strong>All 11 Rocko Apps</strong></a>
   </p>
 </div>
 
 ---
 
-## What's New in `v0.2.1` (LivePortrait + Combined Pipeline)
+## What's New in `v0.3.0` (1-Click Isolated Runtime Installers)
 
-- **Portrait Expression & Head-Pose Animation (`portrait_animate`):** Add `LivePortrait` single-photo facial expression, eye-gaze, blink, and head-pose driving alongside `MuseTalk` audio lip-sync.
-- **Combined `LivePortrait → MuseTalk` Pipeline:** Plan and dispatch end-to-end portrait animation + audio lip-sync workflows under GPU lease governance with full validation (`8` tools total).
-- **Updated Canvas Controls & Skill Guide:** Dedicated Portrait Animation panel in Canvas and complete agent usage notes in [`docs/SKILL.md`](docs/SKILL.md).
+- **Real 1-Click Engine Installers (`runtime_install`, `runtime_install_status`, `runtime_remove`):** Install both **MuseTalk** (`TMElyralab/MuseTalk`, MIT) and **LivePortrait** (`KlingAIResearch/LivePortrait`, MIT code + upstream model weight terms) into isolated `data/runtime/<backend>/{repo,venv}` folders directly from Canvas or via agent tools (`11` tools total).
+- **Zero-C:, System CUDA PyTorch Reuse & Live Progress Logs:** Enforces non-C: storage (rejecting `C:\`, `/mnt/c`, symlinks, and `..`), requires explicit `accept_license=true`, reuses system CUDA PyTorch via `--system-site-packages` when available, confines `PIP_CACHE_DIR` & `TMPDIR` to `data/runtime/.tmp`, streams live logs/phases into `install_state.json` & `install.log`, writes atomic `install.json` receipts, and refuses `runtime_remove` with 409 while installs or renders are active.
+- **Automatic Venv Discovery & Talking Engines UI:** `preflight`, `runtime_status`, `lipsync_render`, and `portrait_animate` automatically discover and run inside the installed per-backend venvs, and Canvas includes a live **Talking Engines (1-Click Install)** panel with license confirmation, Install/Remove buttons, and live log viewer.
 
 ## What It Does
 
-**Rocko Talking Studio** (`v0.2.1`) brings local lip-synced talking-head video rendering into [**Agent Rocko**](https://github.com/aivrar/AgentRocko) by wrapping [`TMElyralab/MuseTalk`](https://github.com/TMElyralab/MuseTalk):
+**Rocko Talking Studio** (`v0.3.0`) brings local lip-synced talking-head and expressive portrait video rendering into [**Agent Rocko**](https://github.com/aivrar/AgentRocko) by wrapping [`TMElyralab/MuseTalk`](https://github.com/TMElyralab/MuseTalk) and [`KlingAIResearch/LivePortrait`](https://github.com/KlingAIResearch/LivePortrait):
 
 - **Avatar + Speech to Lip-Sync Video:** Combine any portrait image or avatar clip with local TTS or recorded audio to render realistic lip-synced MP4 videos.
-- **Built for Agent Rocko's Creative Pipeline:** Generate voice narration with Agent Rocko's native Chatterbox/Kokoro TTS studio, render the talking head via GPU-leased `lipsync_render` background jobs, and hand the verified MP4 straight into Agent Rocko's Video & Motion Editor (VME).
-- **Isolated GPU Runtime:** Installs cleanly with minimal host dependencies; MuseTalk, PyTorch, and CUDA remain opt-in and isolated inside the app's own `data/runtime/` directory.
+- **Portrait Expression & Combined Pipeline:** Drive facial expressions, eye gaze, blinks, and head pose with LivePortrait, optionally piping the animated clip straight into MuseTalk lip-sync.
+- **Built for Agent Rocko's Creative Pipeline:** Generate voice narration with Agent Rocko's native Chatterbox/Kokoro TTS studio, render the talking head via GPU-leased `lipsync_render` / `portrait_animate` background jobs, and hand the verified MP4 straight into Agent Rocko's Video & Motion Editor (VME).
+- **Isolated 1-Click GPU Runtimes:** Installs cleanly with minimal host dependencies; MuseTalk and LivePortrait repos, venvs, and caches remain opt-in and isolated inside `data/runtime/<backend>/` off C:.
 
 ## Install in Agent Rocko
 
 1. Download or launch [**Agent Rocko**](https://github.com/aivrar/AgentRocko/releases/latest) ([agentrocko.com](https://agentrocko.com/)).
 2. Open **Apps → Discover**, search `rocko-talking-studio` (or `topic:agent-rocko-app`), and click **Install**.
-3. Click **Open in Canvas** to set up the MuseTalk runtime and start rendering talking-head clips.
+3. Click **Open in Canvas**, accept the upstream license in **Talking Engines (1-Click Install)**, click **Install MuseTalk** / **Install LivePortrait**, stage local weights, and start rendering talking-head clips.
 
-## Agent Tools Exposed
+## Agent Tools Exposed (`11` Tools)
 
-`session_list`, `session_get`, `session_save`, `preflight`, `lipsync_render`, `render_list`, `runtime_status`.
+`session_list`, `session_get`, `session_save`, `preflight`, `lipsync_render`, `render_list`, `runtime_status`, `portrait_animate`, `runtime_install`, `runtime_install_status`, `runtime_remove`. See [`docs/SKILL.md`](docs/SKILL.md) for complete schemas and recipes.
 
 ---
 
@@ -69,7 +70,7 @@ This app is built for [**Agent Rocko**](https://github.com/aivrar/AgentRocko) �
 | [**Rocko Motion Studio**](https://github.com/aivrar/rocko-motion-studio) | `v0.2.1` | Code-first 60 FPS motion graphics, explainers & launch video workbench — 7 shot recipes incl. Ashen Core 3D cinematic shot, beat-synced timeline, Brand Kits, `brag_from_repo`, external renderer handoffs & VME export | [Wiki](https://github.com/aivrar/rocko-motion-studio/wiki) · [Releases](https://github.com/aivrar/rocko-motion-studio/releases) |
 | [**Rocko Code IDE**](https://github.com/aivrar/rocko-code-ide) | `v0.1.1` | VS Code-inspired co-driven codebase workbench — live diffs, SHA-256 locking, local Git, diagnostics, bounded runner & Stage 2 OpenVSCode status | [Wiki](https://github.com/aivrar/rocko-code-ide/wiki) · [Releases](https://github.com/aivrar/rocko-code-ide/releases) |
 | [**Rocko LoRA Studio**](https://github.com/aivrar/rocko-lora-studio) | `v0.1.1` | Flux, Wan 2.1, and SDXL LoRA training studio wrapping `ostris/ai-toolkit` with captioning | [Wiki](https://github.com/aivrar/rocko-lora-studio/wiki) · [Releases](https://github.com/aivrar/rocko-lora-studio/releases) |
-| **Rocko Talking Studio** *(this app)* | `v0.2.1` | Audio-driven lip-sync & portrait expression studio — MuseTalk lip-sync + LivePortrait expression/gaze/head-pose animation & combined pipeline | [Wiki](https://github.com/aivrar/rocko-talking-studio/wiki) · [Releases](https://github.com/aivrar/rocko-talking-studio/releases) |
+| **Rocko Talking Studio** *(this app)* | `v0.3.0` | Audio-driven lip-sync & portrait expression studio — 1-click MuseTalk + LivePortrait isolated installers, expression/gaze/head-pose animation & combined pipeline | [Wiki](https://github.com/aivrar/rocko-talking-studio/wiki) · [Releases](https://github.com/aivrar/rocko-talking-studio/releases) |
 | [**Rocko Torrent**](https://github.com/aivrar/rocko-torrent) | `v0.1.3` | BitTorrent & open-weight AI model downloader — PirateFace, NostrFace, magnets, optional seeding & static GGUF safety scanning | [Wiki](https://github.com/aivrar/rocko-torrent/wiki) · [Releases](https://github.com/aivrar/rocko-torrent/releases) |
 | [**Rocko Train Studio**](https://github.com/aivrar/rocko-train-studio) | `v0.2.1` | Full-spectrum local trainer — LLM QLoRA/GRPO, VLM, ACE-Step 1.5, TTS, Whisper, diffusion + AnyFlow preset & pre-training GGUF safety checks | [Wiki](https://github.com/aivrar/rocko-train-studio/wiki) · [Releases](https://github.com/aivrar/rocko-train-studio/releases) |
 

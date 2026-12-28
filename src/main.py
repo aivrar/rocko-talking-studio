@@ -12,14 +12,13 @@ from store import Fail  # noqa: E402
 
 
 def app_dir(ctx):
-    return Path(ctx["db_path"]).resolve().parent.parent
+    return runner.assert_safe_workspace(ctx["db_path"])
 
 
 def need_write(ctx):
     if ctx.get("read_only"):
         raise Fail("talk.read_only", "app is in read-only mode")
-    if Path(ctx["db_path"]).resolve().drive.upper() == "C:":
-        raise Fail("talk.unsafe_path", "Writes require an app workspace off the system drive")
+    runner.assert_safe_workspace(ctx["db_path"])
 
 
 def _sid(a):
@@ -243,13 +242,83 @@ def render_list(a, ctx):
 
 def runtime_status(a, ctx):
     app = app_dir(ctx)
-    _, miss = runner.runtime(app)
-    return {"ok": True, "ready": not miss, "missing": miss, "steps": runner.STEPS,
-            "liveportrait": portrait.status(app)}
+    py, miss = runner.runtime(app)
+    source = runner.musetalk_source(app)
+    install_state = "not_installed"
+    try:
+        install_state = runner.backend_install_status(app, "musetalk")["state"]
+    except Fail:
+        pass
+    out = {
+        "ok": True,
+        "ready": not miss,
+        "missing": miss,
+        "steps": runner.STEPS,
+        "install_state": install_state,
+        "liveportrait": portrait.status(app),
+    }
+    if py is not None:
+        out["python_path"] = py.relative_to(app).as_posix()
+    if source.exists() and not source.is_symlink() and source.resolve().is_relative_to(app):
+        out["source_path"] = source.relative_to(app).as_posix()
+    return out
 
 
-TOOLS = {f.__name__: f for f in (session_list, session_get, session_save, preflight,
-                                 lipsync_render, render_list, runtime_status, portrait_animate)}
+def runtime_install(a, ctx):
+    need_write(ctx)
+    app = app_dir(ctx)
+    backend = runner.validate_backend(a.get("backend"))
+    accept_license = a.get("accept_license", False)
+    reuse_system_torch = a.get("reuse_system_torch", True)
+    if not isinstance(reuse_system_torch, bool):
+        raise Fail("talk.invalid_argument", "reuse_system_torch must be a boolean")
+    runner.require_license(backend, accept_license)
+    with closing(store.connect(ctx["db_path"])) as c:
+        if store.has_active_renders(c):
+            raise Fail(
+                "talk.conflict",
+                f"Cannot install {backend} runtime while a render job is active",
+                status=409,
+            )
+        result = runner.start_install(
+            app,
+            backend,
+            accept_license=accept_license,
+            reuse_system_torch=reuse_system_torch,
+        )
+        with store.tx(c):
+            store.bump(c, f"runtime_install:{backend}")
+    return result
+
+
+def runtime_install_status(a, ctx):
+    app = app_dir(ctx)
+    backend = a.get("backend", "all")
+    return runner.install_status(app, backend)
+
+
+def runtime_remove(a, ctx):
+    need_write(ctx)
+    app = app_dir(ctx)
+    backend = runner.validate_backend(a.get("backend"))
+    with closing(store.connect(ctx["db_path"])) as c:
+        if store.has_active_renders(c):
+            raise Fail(
+                "talk.conflict",
+                f"Cannot remove {backend} runtime while a render job is active",
+                status=409,
+            )
+        result = runner.remove_runtime(app, backend)
+        with store.tx(c):
+            store.bump(c, f"runtime_remove:{backend}")
+    return result
+
+
+TOOLS = {f.__name__: f for f in (
+    session_list, session_get, session_save, preflight,
+    lipsync_render, render_list, runtime_status, portrait_animate,
+    runtime_install, runtime_install_status, runtime_remove,
+)}
 
 
 def invoke(tool, arguments, context):

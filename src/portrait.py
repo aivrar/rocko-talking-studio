@@ -6,9 +6,9 @@ from store import Fail, REF, inbox
 
 ENGINE = "liveportrait"
 STEPS = [
-    "Use the existing data/runtime/venv for both GPU engines.",
-    "Place the MIT LivePortrait source at data/runtime/liveportrait with inference.py at its root.",
-    "Provide the LivePortrait and InsightFace checkpoint files reported under missing.",
+    "Click Install LivePortrait in Talking Engines (or call runtime_install with accept_license=true) to clone KlingAIResearch/LivePortrait into data/runtime/liveportrait/repo and create data/runtime/liveportrait/venv.",
+    "Stage the LivePortrait and InsightFace checkpoint files reported under missing inside pretrained_weights/.",
+    "Legacy layout at data/runtime/liveportrait/inference.py with data/runtime/venv also remains supported.",
     "Use a still image and a driving video from data/inbox. Combined mode uses the session speech audio in MuseTalk.",
 ]
 WEIGHTS = [
@@ -25,25 +25,71 @@ VIDEO_SUFFIXES = (".mp4", ".mov", ".avi", ".webm")
 REGIONS = ("all", "pose", "exp", "eyes", "lip")
 
 
+def liveportrait_source(app: Path) -> Path:
+    """Prefer 1-click installed data/runtime/liveportrait/repo; fall back to legacy data/runtime/liveportrait."""
+    base = app.resolve()
+    root = base / "data" / "runtime" / "liveportrait"
+    repo = root / "repo"
+    if (repo / "inference.py").is_file() or repo.is_dir() or (root / "install.json").is_file():
+        return repo
+    return root
+
+
 def runtime(app):
-    source = app / "data" / "runtime" / "liveportrait"
-    py = runner.runtime_python(app)
+    try:
+        app_resolved = runner.local_path(app)
+        root = runner.local_path(app_resolved, "data", "runtime", "liveportrait")
+    except Fail:
+        return None, ["LivePortrait source and weights must be in the app on a non-system drive"]
+    source = liveportrait_source(app_resolved)
+    py = runner.runtime_python(app_resolved, backend="liveportrait")
     missing = []
-    if source.resolve() != source or source.drive.upper() == "C:":
+    if source != root:
+        try:
+            source = runner.local_path(app_resolved, "data", "runtime", "liveportrait", "repo")
+        except Fail:
+            return py, ["LivePortrait source and weights must be in the app on a non-system drive"]
+    if source.is_symlink() or runner.is_system_drive_path(source) or not source.resolve().is_relative_to(app_resolved):
         return py, ["LivePortrait source and weights must be in the app on a non-system drive"]
     if py is None:
-        missing.append("data/runtime/venv python")
+        if source != root:
+            missing.append("data/runtime/liveportrait/venv python")
+        else:
+            missing.append("data/runtime/venv python")
     for relative in ["inference.py", *("pretrained_weights/" + name for name in WEIGHTS)]:
         file = source / relative
         # Check presence only. Loading checkpoints belongs to an explicit GPU job.
-        if not file.is_file() or not file.resolve().is_relative_to(source) or not file.stat().st_size:
-            missing.append(file.relative_to(app).as_posix())
+        if (
+            file.is_symlink()
+            or not file.is_file()
+            or not file.resolve().is_relative_to(source.resolve())
+            or not file.stat().st_size
+        ):
+            missing.append(file.relative_to(app_resolved).as_posix())
     return py, missing
 
 
 def status(app):
-    _, missing = runtime(app)
-    return {"ready": not missing, "missing": missing, "steps": STEPS, "license": "MIT"}
+    py, missing = runtime(app)
+    app_resolved = app.resolve()
+    source = liveportrait_source(app_resolved)
+    install_state = "not_installed"
+    try:
+        install_state = runner.backend_install_status(app_resolved, "liveportrait")["state"]
+    except Fail:
+        pass
+    out = {
+        "ready": not missing,
+        "missing": missing,
+        "steps": STEPS,
+        "license": "MIT",
+        "install_state": install_state,
+    }
+    if py is not None:
+        out["python_path"] = py.relative_to(app_resolved).as_posix()
+    if source.exists() and not source.is_symlink() and source.resolve().is_relative_to(app_resolved):
+        out["source_path"] = source.relative_to(app_resolved).as_posix()
+    return out
 
 
 def engine(options, default=ENGINE):
@@ -90,13 +136,14 @@ def media(app: Path, ref: str, label: str, extensions=()):
 
 
 def render(app, avatar, driving, motion, rid, gpu_device, progress, timeout=3500):
-    app = app.resolve()
+    app = runner.local_path(app)
     py, missing = runtime(app)
     if missing:
         raise Fail("runtime.missing", "LivePortrait runtime or weights missing: " + "; ".join(missing))
     out = runner.local_path(app, "data", "work", rid, "liveportrait")
     out.mkdir(parents=True, exist_ok=True)
-    source = app / "data" / "runtime" / "liveportrait"
+    source = liveportrait_source(app)
+    source = runner.local_path(app, *source.relative_to(app).parts)
     cmd = [
         str(py), str(source / "inference.py"), "--source", str(avatar), "--driving", str(driving),
         "--output-dir", str(out), "--animation-region", motion["region"],
