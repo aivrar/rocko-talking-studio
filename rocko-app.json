@@ -2,7 +2,7 @@
 "schema_version":1,
 "app_id":"rocko-talking-studio",
 "name":"Rocko Talking Studio",
-"version":"0.2.0",
+"version":"0.2.1",
 "description":"Talking-head lip-sync and expressive portrait animation with optional local MuseTalk and LivePortrait.",
 "tier":2,
 "uses_rocko_components":[],
