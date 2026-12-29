@@ -273,6 +273,17 @@ def _stop_group(p: subprocess.Popen) -> None:
     if p.poll() is not None:
         return
     if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(p.pid), "/T", "/F"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+                check=False,
+            )
+        except Exception:
+            pass
         _stop(p)
         return
     try:
@@ -308,7 +319,8 @@ def run_engine(app, cmd, cwd, log_id, gpu_device, progress, label, timeout):
     logs.mkdir(parents=True, exist_ok=True)
     env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "CUDA_VISIBLE_DEVICES") if k in os.environ}
     c = str(cache)
-    env.update(HOME=c, USERPROFILE=c, TMPDIR=c + "/tmp", TEMP=c + "/tmp", TMP=c + "/tmp",
+    env.update(HOME=c, USERPROFILE=c, LOCALAPPDATA=c, APPDATA=c,
+               TMPDIR=c + "/tmp", TEMP=c + "/tmp", TMP=c + "/tmp",
                HF_HOME=c + "/hf", TORCH_HOME=c + "/torch", PIP_CACHE_DIR=c + "/pip",
                XDG_CACHE_HOME=c + "/xdg", MPLCONFIGDIR=c + "/mpl", CUDA_CACHE_PATH=c + "/cuda",
                HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1")
@@ -318,10 +330,19 @@ def run_engine(app, cmd, cwd, log_id, gpu_device, progress, label, timeout):
         if cleaned:
             env["CUDA_VISIBLE_DEVICES"] = cleaned
     t0 = time.monotonic()
+    popen_kwargs = {
+        "cwd": str(cwd),
+        "env": env,
+        "stdin": subprocess.DEVNULL,
+        "stderr": subprocess.STDOUT,
+    }
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        popen_kwargs["start_new_session"] = True
     with local_path(logs, log_id + ".log").open("wb") as log:
         try:
-            p = subprocess.Popen(cmd, cwd=str(cwd), env=env,
-                                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+            p = subprocess.Popen(cmd, stdout=log, **popen_kwargs)
         except OSError as e:
             raise Fail("talk.spawn_failed", "could not start runtime: %s" % e.__class__.__name__)
         try:
@@ -332,7 +353,7 @@ def run_engine(app, cmd, cwd, log_id, gpu_device, progress, label, timeout):
                 progress(min(90, 5 + int(el / 10)), label + " running")
                 time.sleep(POLL)
         finally:
-            _stop(p)
+            _stop_group(p)
     if p.returncode != 0:
         raise Fail("talk.render_failed", f"{label} exited with {p.returncode}; see data/logs/{log_id}.log")
 
@@ -1016,21 +1037,51 @@ def run_install_worker(
         return payload
 
     try:
-        # Phase 1: Clone upstream repo
+        # Phase 1: Clone upstream repo (preserving user-staged weights across Reinstall!)
         current_phase = "cloning"
         append_log(f"Phase 1/4: Cloning {spec['repo_url']} into data/runtime/{backend}/repo")
         write_state("installing", current_phase)
         repo_dir = local_path(app, "data", "runtime", backend, "repo")
-        _safe_rmtree_child(bdir, repo_dir)
-        _run_logged_step(
-            ["git", "clone", "--depth", "1", spec["repo_url"], str(repo_dir)],
-            cwd=bdir,
-            env=env,
-            log_path=log_path,
-            deadline=deadline,
-            on_tick=lambda: write_state("installing", current_phase),
-            label="git clone",
-        )
+        preserved_weights: list[tuple[str, Path]] = []
+        weights_backup_root = bdir / f".weights_backup_{eff_run_id}"
+        for wname in ("models", "pretrained_weights"):
+            wsrc = repo_dir / wname
+            if wsrc.is_dir() and not wsrc.is_symlink() and any(wsrc.iterdir()):
+                weights_backup_root.mkdir(parents=True, exist_ok=True)
+                wdst = weights_backup_root / wname
+                shutil.move(str(wsrc), str(wdst))
+                preserved_weights.append((wname, wdst))
+                append_log(f"Preserved user-staged {wname}/ across reinstall.")
+        try:
+            _safe_rmtree_child(bdir, repo_dir)
+            _run_logged_step(
+                ["git", "clone", "--depth", "1", spec["repo_url"], str(repo_dir)],
+                cwd=bdir,
+                env=env,
+                log_path=log_path,
+                deadline=deadline,
+                on_tick=lambda: write_state("installing", current_phase),
+                label="git clone",
+            )
+            for wname, wbak in preserved_weights:
+                wdest = repo_dir / wname
+                if wdest.is_dir() and not wdest.is_symlink():
+                    _safe_rmtree_child(repo_dir, wdest)
+                shutil.move(str(wbak), str(wdest))
+                append_log(f"Restored user-staged {wname}/ into freshly cloned repo.")
+        except BaseException:
+            # Restore preserved weights on clone failure so user never loses downloaded models!
+            if preserved_weights:
+                repo_dir.mkdir(parents=True, exist_ok=True)
+                for wname, wbak in preserved_weights:
+                    if wbak.exists():
+                        wdest = repo_dir / wname
+                        if not wdest.exists():
+                            shutil.move(str(wbak), str(wdest))
+            raise
+        finally:
+            if weights_backup_root.exists():
+                _safe_rmtree_child(bdir, weights_backup_root)
 
         # Phase 2: Create isolated venv
         current_phase = "creating_venv"

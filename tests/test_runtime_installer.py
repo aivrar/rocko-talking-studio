@@ -77,19 +77,26 @@ class RuntimeInstallerTests(unittest.TestCase):
             self.assertFalse(rm["ok"])
             self.assertEqual(rm["error"]["code"], "talk.unsafe_path", bad_db)
 
-        # Reject symlinked backend folder
+        # Reject symlinked backend folder (skip only symlink assertion on unprivileged Windows)
         outside = self.tmp / "outside_dir"
         outside.mkdir()
         rt_dir = self.app / "data" / "runtime"
         rt_dir.mkdir(parents=True, exist_ok=True)
-        (rt_dir / "musetalk").symlink_to(outside, target_is_directory=True)
+        symlink_created = False
+        try:
+            (rt_dir / "musetalk").symlink_to(outside, target_is_directory=True)
+            symlink_created = True
+        except OSError as exc:
+            if getattr(exc, "winerror", None) != 1314:
+                raise
 
-        res_inst = call(self.env, "runtime_install", {"backend": "musetalk", "accept_license": True})
-        self.assertEqual(res_inst["error"]["code"], "talk.unsafe_path")
-        res_rm = call(self.env, "runtime_remove", {"backend": "musetalk"})
-        self.assertEqual(res_rm["error"]["code"], "talk.unsafe_path")
-        res_st = call(self.env, "runtime_install_status", {"backend": "musetalk"})
-        self.assertEqual(res_st["error"]["code"], "talk.unsafe_path")
+        if symlink_created:
+            res_inst = call(self.env, "runtime_install", {"backend": "musetalk", "accept_license": True})
+            self.assertEqual(res_inst["error"]["code"], "talk.unsafe_path")
+            res_rm = call(self.env, "runtime_remove", {"backend": "musetalk"})
+            self.assertEqual(res_rm["error"]["code"], "talk.unsafe_path")
+            res_st = call(self.env, "runtime_install_status", {"backend": "musetalk"})
+            self.assertEqual(res_st["error"]["code"], "talk.unsafe_path")
 
         # Reject traversal in backend argument
         for bad_backend in ("../musetalk", "musetalk/repo", "unknown", ""):
@@ -306,7 +313,7 @@ class RuntimeInstallerTests(unittest.TestCase):
             self.skipTest("agent_rocko.rocko_apps_contracts not installed in this python")
         root = Path(__file__).resolve().parents[1]
         m = load_manifest_file(root / "rocko-app.json")
-        self.assertEqual(m.version, "0.3.0")
+        self.assertEqual(m.version, "0.3.1")
         self.assertEqual(len(m.tools), 11)
 
         # Validate live outputs against output_schema
@@ -546,7 +553,7 @@ class RuntimeInstallerTests(unittest.TestCase):
     def test_manifest_and_ui_have_v030_talking_engines_panel(self):
         root = Path(__file__).resolve().parents[1]
         manifest = json.loads((root / "rocko-app.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["version"], "0.3.0")
+        self.assertEqual(manifest["version"], "0.3.1")
         tool_names = {t["name"] for t in manifest["tools"]}
         self.assertTrue({"runtime_install", "runtime_install_status", "runtime_remove"}.issubset(tool_names))
         for t in manifest["tools"]:

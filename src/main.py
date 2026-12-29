@@ -1,5 +1,6 @@
 """Rocko Talking Studio backend: plans and runs MuseTalk and LivePortrait. Never prints."""
 import json
+import os
 import shutil
 import sys
 import time
@@ -146,7 +147,7 @@ def _publish(c, app, sid, ctx, render_video):
     outdir = runner.local_path(app, "data", "outputs")
     runner.local_path(app, "data", "work")
     outdir.mkdir(parents=True, exist_ok=True)
-    rid = store.new_render(c, sid)
+    rid = store.new_render(c, sid, pid=os.getpid())
     dest = outdir / (rid + ".mp4")
     moved = False
     try:
@@ -237,6 +238,12 @@ def portrait_animate(a, ctx):
 
 
 def render_list(a, ctx):
+    if not ctx.get("read_only"):
+        try:
+            with closing(store.connect(ctx["db_path"])) as c:
+                store.reconcile_stale_renders(c, runner._pid_is_alive)
+        except Exception:
+            pass
     return _list_page(a, ctx, "renders", store.list_renders)
 
 
@@ -274,6 +281,7 @@ def runtime_install(a, ctx):
         raise Fail("talk.invalid_argument", "reuse_system_torch must be a boolean")
     runner.require_license(backend, accept_license)
     with closing(store.connect(ctx["db_path"])) as c:
+        store.reconcile_stale_renders(c, runner._pid_is_alive)
         if store.has_active_renders(c):
             raise Fail(
                 "talk.conflict",
@@ -302,6 +310,7 @@ def runtime_remove(a, ctx):
     app = app_dir(ctx)
     backend = runner.validate_backend(a.get("backend"))
     with closing(store.connect(ctx["db_path"])) as c:
+        store.reconcile_stale_renders(c, runner._pid_is_alive)
         if store.has_active_renders(c):
             raise Fail(
                 "talk.conflict",

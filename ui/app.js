@@ -266,6 +266,7 @@ function renderSessions() {
     b.textContent = `${s.status} · r${s.revision}`;
     row.append(l, b);
     row.addEventListener('click', async () => {
+      const sameSession = selected?.id === s.id;
       let full;
       try {
         full = (await api('session_get', { session_id: s.id })).session;
@@ -280,7 +281,7 @@ function renderSessions() {
       $('s-script').value = full.script;
       $('s-bbox').value = String(full.bbox_shift);
       $('s-fps').value = String(full.fps);
-      resetMotion();
+      if (!sameSession) resetMotion();
       renderSessions();
     });
     box.appendChild(row);
@@ -483,5 +484,13 @@ window.addEventListener('beforeunload', () => stopInstallPolling());
 
 host = connect(APP_ID, {
   onInit: () => refresh().catch((e) => banner(e.message, true)),
-  onState: () => refresh().catch(() => {}),
+  onState: () =>
+    refresh()
+      .then(() => {
+        if (selected?.id) {
+          const updated = sessions.find((s) => s.id === selected.id);
+          if (updated) selected = { ...selected, revision: updated.revision, status: updated.status };
+        }
+      })
+      .catch(() => {}),
 });

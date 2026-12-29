@@ -9,7 +9,7 @@ DDL = (
     "fps INTEGER NOT NULL,revision INTEGER NOT NULL,created_ns INTEGER NOT NULL,updated_ns INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS talk_renders(id TEXT PRIMARY KEY,session_id TEXT NOT NULL,status TEXT NOT NULL,"
     "relative_path TEXT NOT NULL DEFAULT '',sha256 TEXT NOT NULL DEFAULT '',bytes INTEGER NOT NULL DEFAULT 0,"
-    "created_at INTEGER NOT NULL)",
+    "created_at INTEGER NOT NULL,pid INTEGER NOT NULL DEFAULT 0)",
 )
 FIELDS = ("name", "avatar_ref", "audio_ref", "script", "bbox_shift", "fps")
 COLS = "id,name,status,revision,avatar_ref,audio_ref,script,bbox_shift,fps"
@@ -23,9 +23,14 @@ class Fail(Exception):
 
 def connect(db_path, read_only=False):
     if read_only:
-        c = sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
+        c = sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
     else:
-        c = sqlite3.connect(str(db_path), timeout=10, isolation_level=None)
+        c = sqlite3.connect(str(db_path), timeout=30, isolation_level=None)
+        try:
+            c.execute("PRAGMA journal_mode=WAL")
+        except sqlite3.Error:
+            pass
+    c.execute("PRAGMA busy_timeout=30000")
     c.row_factory = sqlite3.Row
     return c
 
@@ -128,14 +133,49 @@ def save(c, a):
     return sid, rev
 
 
-def new_render(c, sid):
+def _ensure_render_pid_column(c):
+    if not c.execute("SELECT 1 FROM sqlite_master WHERE name='talk_renders'").fetchone():
+        return False
+    cols = {r[1] for r in c.execute("PRAGMA table_info(talk_renders)").fetchall()}
+    if "pid" not in cols:
+        c.execute("ALTER TABLE talk_renders ADD COLUMN pid INTEGER NOT NULL DEFAULT 0")
+    return True
+
+
+def new_render(c, sid, pid=0):
     rid = uuid.uuid4().hex[:16]
     with tx(c):
-        c.execute("INSERT INTO talk_renders(id,session_id,status,created_at) VALUES(?,?, 'running',?)",
-                  (rid, sid, int(time.time())))
+        _ensure_render_pid_column(c)
+        c.execute("INSERT INTO talk_renders(id,session_id,status,created_at,pid) VALUES(?,?, 'running',?,?)",
+                  (rid, sid, int(time.time()), int(pid or 0)))
         c.execute("UPDATE talk_sessions SET status='rendering' WHERE id=?", (sid,))
         bump(c, "render_start")
     return rid
+
+
+def reconcile_stale_renders(c, is_pid_alive_fn, *, stale_after_s=86400):
+    if not has_tables(c) or not c.execute("SELECT 1 FROM sqlite_master WHERE name='talk_renders'").fetchone():
+        return []
+    cols = {r[1] for r in c.execute("PRAGMA table_info(talk_renders)").fetchall()}
+    has_pid = "pid" in cols
+    sel = "SELECT id, session_id, created_at, pid FROM talk_renders WHERE status='running'" if has_pid else "SELECT id, session_id, created_at, 0 AS pid FROM talk_renders WHERE status='running'"
+    rows = c.execute(sel).fetchall()
+    now = int(time.time())
+    stale = []
+    for r in rows:
+        pid = int(r["pid"] or 0)
+        created = int(r["created_at"] or 0)
+        if (pid > 0 and not is_pid_alive_fn(pid)) or (pid == 0 and created > 0 and (now - created) > stale_after_s):
+            stale.append((str(r["id"]), str(r["session_id"])))
+    if stale:
+        with tx(c):
+            for rid, sid in stale:
+                c.execute("UPDATE talk_renders SET status='failed' WHERE id=? AND status='running'", (rid,))
+                still = c.execute("SELECT 1 FROM talk_renders WHERE session_id=? AND status='running'", (sid,)).fetchone()
+                if not still:
+                    c.execute("UPDATE talk_sessions SET status='failed' WHERE id=? AND status='rendering'", (sid,))
+            bump(c, "render_reconciled")
+    return [rid for rid, _ in stale]
 
 
 def finish(c, rid, sid, ok, rel="", sha="", size=0):
