@@ -2,6 +2,7 @@ import { connect } from './bridge.js';
 
 const APP_ID = 'rocko-talking-studio';
 const BACKENDS = ['musetalk', 'liveportrait'];
+const SESSION_FIELD_IDS = ['s-name', 's-avatar', 's-audio', 's-script', 's-bbox', 's-fps'];
 const POLL_INTERVAL_MS = 1500;
 const $ = (id) => document.getElementById(id);
 
@@ -9,6 +10,8 @@ let host = null;
 let sessions = [];
 let renders = [];
 let selected = null;
+let formDirty = false;
+let remoteConflict = null;
 let runtime;
 let installStatuses = {};
 let installPollTimer = null;
@@ -19,6 +22,56 @@ function banner(msg, danger = false) {
   el.textContent = msg;
   el.dataset.tone = danger ? 'danger' : 'info';
   el.hidden = !msg;
+}
+
+function showConflictBanner(msg, sessionId = null, revision = null) {
+  if (sessionId) {
+    remoteConflict = { sessionId, revision };
+  }
+  const box = $('conflict-banner');
+  const text = $('conflict-text');
+  if (box && text) {
+    text.textContent = msg;
+    box.hidden = false;
+  } else {
+    banner(msg, true);
+  }
+}
+
+function clearConflictBanner() {
+  remoteConflict = null;
+  const box = $('conflict-banner');
+  const text = $('conflict-text');
+  if (box) box.hidden = true;
+  if (text) text.textContent = '';
+}
+
+function populateSessionForm(full) {
+  selected = full;
+  $('s-name').value = full.name;
+  $('s-avatar').value = full.avatar_ref;
+  $('s-audio').value = full.audio_ref;
+  $('s-script').value = full.script;
+  $('s-bbox').value = String(full.bbox_shift);
+  $('s-fps').value = String(full.fps);
+  formDirty = false;
+  clearConflictBanner();
+}
+
+async function reloadSelectedSession() {
+  const targetId = remoteConflict?.sessionId || selected?.id;
+  if (!targetId) {
+    clearConflictBanner();
+    return;
+  }
+  try {
+    const full = (await api('session_get', { session_id: targetId })).session;
+    populateSessionForm(full);
+    renderSessions();
+    banner(`Reloaded "${full.name}" (rev ${full.revision}).`);
+  } catch (error) {
+    banner(error.message, true);
+  }
 }
 
 async function api(tool, args = {}) {
@@ -274,13 +327,7 @@ function renderSessions() {
         banner(error.message, true);
         return;
       }
-      selected = full;
-      $('s-name').value = full.name;
-      $('s-avatar').value = full.avatar_ref;
-      $('s-audio').value = full.audio_ref;
-      $('s-script').value = full.script;
-      $('s-bbox').value = String(full.bbox_shift);
-      $('s-fps').value = String(full.fps);
+      populateSessionForm(full);
       if (!sameSession) resetMotion();
       renderSessions();
     });
@@ -359,6 +406,16 @@ for (const backend of BACKENDS) {
   $(`btn-remove-${backend}`).addEventListener('click', () => handleRemove(backend));
 }
 
+for (const id of SESSION_FIELD_IDS) {
+  const field = $(id);
+  if (!field) continue;
+  field.addEventListener('input', () => { formDirty = true; });
+  field.addEventListener('change', () => { formDirty = true; });
+}
+
+$('btn-conflict-reload')?.addEventListener('click', () => reloadSelectedSession());
+$('btn-conflict-dismiss')?.addEventListener('click', () => clearConflictBanner());
+
 $('btn-refresh').addEventListener('click', () => refresh().catch((e) => banner(e.message, true)));
 $('btn-engines').addEventListener('click', () => {
   $('engines-panel').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -374,6 +431,8 @@ $('btn-new').addEventListener('click', () => {
   $('s-script').value = '';
   $('s-bbox').value = '0';
   $('s-fps').value = '25';
+  formDirty = false;
+  clearConflictBanner();
   resetMotion();
   renderSessions();
 });
@@ -393,9 +452,19 @@ $('btn-save').addEventListener('click', async () => {
     }
     const r = await api('session_save', payload);
     selected = { ...(selected || {}), ...payload, id: r.session_id, revision: r.revision };
+    formDirty = false;
+    clearConflictBanner();
     banner(`Saved session ${r.session_id} (rev ${r.revision}).`);
     await refresh();
   } catch (e) {
+    if (e.code === 'talk.revision_conflict') {
+      const curRev = e.details?.current_revision;
+      showConflictBanner(
+        `Save conflict: session changed on disk${curRev !== undefined ? ` (server rev ${curRev})` : ''}. Click Reload Latest before saving again.`,
+        selected?.id || null,
+        curRev ?? null,
+      );
+    }
     banner(e.message, true);
   }
 });
@@ -486,10 +555,38 @@ host = connect(APP_ID, {
   onInit: () => refresh().catch((e) => banner(e.message, true)),
   onState: () =>
     refresh()
-      .then(() => {
-        if (selected?.id) {
-          const updated = sessions.find((s) => s.id === selected.id);
-          if (updated) selected = { ...selected, revision: updated.revision, status: updated.status };
+      .then(async () => {
+        if (!selected?.id) return;
+        const updated = sessions.find((s) => s.id === selected.id);
+        if (!updated) return;
+        if (updated.revision === selected.revision) {
+          selected = { ...selected, status: updated.status };
+          return;
+        }
+        if (formDirty) {
+          selected = { ...selected, status: updated.status };
+          showConflictBanner(
+            `Session "${updated.name}" was updated elsewhere to rev ${updated.revision} (unsaved edits from rev ${selected.revision}). Click Reload Latest to refresh before saving.`,
+            updated.id,
+            updated.revision,
+          );
+          return;
+        }
+        try {
+          const full = (await api('session_get', { session_id: updated.id })).session;
+          if (formDirty) {
+            selected = { ...selected, status: full.status };
+            showConflictBanner(
+              `Session "${full.name}" was updated elsewhere to rev ${full.revision} (unsaved edits from rev ${selected.revision}). Click Reload Latest to refresh before saving.`,
+              full.id,
+              full.revision,
+            );
+            return;
+          }
+          populateSessionForm(full);
+          renderSessions();
+        } catch (error) {
+          banner(error.message, true);
         }
       })
       .catch(() => {}),

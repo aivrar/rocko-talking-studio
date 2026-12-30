@@ -313,7 +313,7 @@ class RuntimeInstallerTests(unittest.TestCase):
             self.skipTest("agent_rocko.rocko_apps_contracts not installed in this python")
         root = Path(__file__).resolve().parents[1]
         m = load_manifest_file(root / "rocko-app.json")
-        self.assertEqual(m.version, "0.3.1")
+        self.assertEqual(m.version, "0.3.2")
         self.assertEqual(len(m.tools), 11)
 
         # Validate live outputs against output_schema
@@ -344,7 +344,18 @@ class RuntimeInstallerTests(unittest.TestCase):
             "gate = bdir / 'release.gate'\n"
             "st_path = bdir / 'install_state.json'\n"
             "print('Sim worker phase: cloning', flush=True)\n"
-            "st = json.loads(st_path.read_text())\n"
+            "wait_dl = time.monotonic() + 5.0\n"
+            "st = {}\n"
+            "while time.monotonic() < wait_dl:\n"
+            "    if st_path.exists():\n"
+            "        try:\n"
+            "            cur = json.loads(st_path.read_text())\n"
+            "            if cur.get('run_id') == run_id and cur.get('pid') == os.getpid():\n"
+            "                st = cur\n"
+            "                break\n"
+            "        except Exception:\n"
+            "            pass\n"
+            "    time.sleep(0.02)\n"
             "st.update(pid=os.getpid(), state='installing', phase='cloning', run_id=run_id)\n"
             "st_path.write_text(json.dumps(st))\n"
             "deadline = time.monotonic() + 10.0\n"
@@ -371,43 +382,54 @@ class RuntimeInstallerTests(unittest.TestCase):
             self.assertEqual(res["state"], "installing")
             self.assertGreater(res["pid"], 0)
 
-            # Wait briefly for worker to enter 'cloning' phase
-            st = {}
-            for _ in range(40):
-                st = call(self.env, "runtime_install_status", {"backend": "musetalk"})
-                if st.get("phase") == "cloning":
-                    break
-                time.sleep(0.05)
-            self.assertEqual(st["state"], "installing")
-            self.assertEqual(st["phase"], "cloning")
-            self.assertTrue(st["pid_alive"])
-            self.assertTrue(any("cloning" in ln for ln in st["log_tail"]))
+            try:
+                # Wait briefly for worker to enter 'cloning' phase (generous bound under heavy CPU load)
+                st = {}
+                for _ in range(300):
+                    st = call(self.env, "runtime_install_status", {"backend": "musetalk"})
+                    if st.get("phase") == "cloning":
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(st["state"], "installing")
+                self.assertEqual(st["phase"], "cloning")
+                self.assertTrue(st["pid_alive"])
+                self.assertTrue(any("cloning" in ln for ln in st["log_tail"]))
 
-            # Concurrent install refused with 409
-            dup = call(self.env, "runtime_install", {"backend": "musetalk", "accept_license": True})
-            self.assertFalse(dup["ok"])
-            self.assertEqual(dup["error"]["code"], "talk.conflict")
-            self.assertEqual(dup["error"]["status"], 409)
+                # Concurrent install refused with 409
+                dup = call(self.env, "runtime_install", {"backend": "musetalk", "accept_license": True})
+                self.assertFalse(dup["ok"])
+                self.assertEqual(dup["error"]["code"], "talk.conflict")
+                self.assertEqual(dup["error"]["status"], 409)
 
-            # Remove while installing refused with 409
-            rm_busy = call(self.env, "runtime_remove", {"backend": "musetalk"})
-            self.assertFalse(rm_busy["ok"])
-            self.assertEqual(rm_busy["error"]["code"], "talk.conflict")
-            self.assertEqual(rm_busy["error"]["status"], 409)
+                # Remove while installing refused with 409
+                rm_busy = call(self.env, "runtime_remove", {"backend": "musetalk"})
+                self.assertFalse(rm_busy["ok"])
+                self.assertEqual(rm_busy["error"]["code"], "talk.conflict")
+                self.assertEqual(rm_busy["error"]["status"], 409)
 
-            # Release worker to complete
-            (self.app / "data" / "runtime" / "musetalk" / "release.gate").write_text("go")
-            for _ in range(60):
-                st = call(self.env, "runtime_install_status", {"backend": "musetalk"})
-                if st.get("state") == "ready" and not st.get("pid_alive"):
-                    break
-                time.sleep(0.05)
-            self.assertEqual(st["state"], "ready")
-            self.assertFalse(st["pid_alive"])
-            self.assertEqual(st["installed_path"], "data/runtime/musetalk")
+                # Release worker to complete
+                (self.app / "data" / "runtime" / "musetalk" / "release.gate").write_text("go")
+                for _ in range(200):
+                    st = call(self.env, "runtime_install_status", {"backend": "musetalk"})
+                    if st.get("state") == "ready" and not st.get("pid_alive"):
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(st["state"], "ready")
+                self.assertFalse(st["pid_alive"])
+                self.assertEqual(st["installed_path"], "data/runtime/musetalk")
 
-            # Remove after completion succeeds cleanly
-            rm_ok = call(self.env, "runtime_remove", {"backend": "musetalk"})
+                # Remove after completion succeeds cleanly
+                rm_ok = call(self.env, "runtime_remove", {"backend": "musetalk"})
+            finally:
+                gate = self.app / "data" / "runtime" / "musetalk" / "release.gate"
+                if gate.parent.is_dir():
+                    gate.write_text("go")
+                proc = runner._SPAWNED_PROCS.get(res.get("pid"))
+                if proc is not None:
+                    try:
+                        proc.wait(timeout=15)
+                    except Exception:
+                        proc.kill()
             self.assertTrue(rm_ok["ok"], rm_ok)
             self.assertTrue(rm_ok["removed"])
             self.assertFalse((self.app / "data" / "runtime" / "musetalk").exists())
@@ -553,7 +575,7 @@ class RuntimeInstallerTests(unittest.TestCase):
     def test_manifest_and_ui_have_v030_talking_engines_panel(self):
         root = Path(__file__).resolve().parents[1]
         manifest = json.loads((root / "rocko-app.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["version"], "0.3.1")
+        self.assertEqual(manifest["version"], "0.3.2")
         tool_names = {t["name"] for t in manifest["tools"]}
         self.assertTrue({"runtime_install", "runtime_install_status", "runtime_remove"}.issubset(tool_names))
         for t in manifest["tools"]:

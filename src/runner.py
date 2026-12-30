@@ -475,16 +475,48 @@ def _pid_is_alive(pid: int | None) -> bool:
         return False
 
 
-def _with_state_lock(lock_path: Path, fn):
+def _backend_lock_path(app: Path, backend: str) -> Path:
+    return local_path(app, "data", "runtime", ".locks", f"{backend}.lock")
+
+
+def _with_state_lock(lock_path: Path, fn, *, timeout: float = 60.0):
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with lock_path.open("a+", encoding="utf-8") as lock_fh:
+    if lock_path.is_symlink():
+        raise Fail("talk.unsafe_path", "Lock file must not be a symlink")
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    locked = False
+    try:
         if fcntl is not None:
-            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
-        try:
-            return fn()
-        finally:
-            if fcntl is not None:
-                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            locked = True
+        else:
+            import msvcrt
+
+            deadline = time.monotonic() + max(1.0, float(timeout))
+            while True:
+                try:
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                    locked = True
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise Fail("talk.conflict", "Timed out waiting for runtime state lock", status=409)
+                    time.sleep(0.02)
+        return fn()
+    finally:
+        if locked:
+            try:
+                if fcntl is not None:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                else:
+                    import msvcrt
+
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+        os.close(fd)
 
 
 def _normalize_dist(name: str) -> str:
@@ -771,103 +803,112 @@ def start_install(
     local_path(app, "data", "runtime").mkdir(parents=True, exist_ok=True)
     tmp_root = local_path(app, "data", "runtime", ".tmp")
     bdir = local_path(app, "data", "runtime", backend)
-    bdir.mkdir(parents=True, exist_ok=True)
+    lock_path = _backend_lock_path(app, backend)
 
-    current = backend_install_status(app, backend)
-    if current["state"] == "installing" and current["pid_alive"]:
-        raise Fail(
-            "talk.conflict",
-            f"{spec['name']} install is already running (pid {current['pid']})",
-            status=409,
-        )
+    def _start_locked() -> dict:
+        current = backend_install_status(app, backend)
+        if current["state"] == "installing" and current["pid_alive"]:
+            raise Fail(
+                "talk.conflict",
+                f"{spec['name']} install is already running (pid {current['pid']})",
+                status=409,
+            )
 
-    env = _installer_env(tmp_root)
-    run_id = uuid.uuid4().hex[:16]
-    started_at = _utc_now()
-    state_path = local_path(app, "data", "runtime", backend, "install_state.json")
-    log_path = local_path(app, "data", "runtime", backend, "install.log")
-    lock_path = local_path(app, "data", "runtime", backend, ".install.lock")
-    receipt_path = local_path(app, "data", "runtime", backend, "install.json")
+        bdir.mkdir(parents=True, exist_ok=True)
+        env = _installer_env(tmp_root)
+        run_id = uuid.uuid4().hex[:16]
+        started_at = _utc_now()
+        state_path = local_path(app, "data", "runtime", backend, "install_state.json")
+        log_path = local_path(app, "data", "runtime", backend, "install.log")
+        receipt_path = local_path(app, "data", "runtime", backend, "install.json")
 
-    initial_state = {
-        "backend": backend,
-        "run_id": run_id,
-        "state": "installing",
-        "phase": "starting",
-        "pid": 0,
-        "repo_url": spec["repo_url"],
-        "reuse_system_torch": reuse_system_torch,
-        "reused_cuda_torch": False,
-        "installed_path": f"data/runtime/{backend}",
-        "started_at": started_at,
-        "updated_at": started_at,
-        "finished_at": "",
-        "last_error": "",
-        "log_tail": [f"[{started_at}] Starting {spec['name']} installer..."],
-    }
+        initial_state = {
+            "backend": backend,
+            "run_id": run_id,
+            "state": "installing",
+            "phase": "starting",
+            "pid": 0,
+            "repo_url": spec["repo_url"],
+            "reuse_system_torch": reuse_system_torch,
+            "reused_cuda_torch": False,
+            "installed_path": f"data/runtime/{backend}",
+            "started_at": started_at,
+            "updated_at": started_at,
+            "finished_at": "",
+            "last_error": "",
+            "log_tail": [f"[{started_at}] Starting {spec['name']} installer..."],
+        }
 
-    def _init_files():
         if receipt_path.exists() and not receipt_path.is_symlink():
             receipt_path.unlink()
         log_path.write_text(f"[{started_at}] Starting {spec['name']} installer...\n", encoding="utf-8")
-        _atomic_write_json(state_path, initial_state)
 
-    _with_state_lock(lock_path, _init_files)
+        cmd = _build_worker_cmd(app, backend, reuse_system_torch, run_id)
+        popen_kwargs: dict = {
+            "cwd": str(app),
+            "env": env,
+            "stdin": subprocess.DEVNULL,
+            "close_fds": True,
+        }
+        if os.name == "nt":
+            popen_kwargs["creationflags"] = (
+                getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                | getattr(subprocess, "DETACHED_PROCESS", 0)
+            )
+        else:
+            popen_kwargs["start_new_session"] = True
 
-    cmd = _build_worker_cmd(app, backend, reuse_system_torch, run_id)
-    popen_kwargs: dict = {
-        "cwd": str(app),
-        "env": env,
-        "stdin": subprocess.DEVNULL,
-        "close_fds": True,
-    }
-    if os.name == "nt":
-        popen_kwargs["creationflags"] = (
-            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            | getattr(subprocess, "DETACHED_PROCESS", 0)
+        try:
+            with log_path.open("ab") as log_fh:
+                proc = subprocess.Popen(cmd, stdout=log_fh, stderr=subprocess.STDOUT, **popen_kwargs)
+        except OSError as exc:
+            now = _utc_now()
+            failed_state = {
+                **initial_state,
+                "state": "failed",
+                "phase": "starting",
+                "updated_at": now,
+                "finished_at": now,
+                "last_error": f"Could not start installer: {exc.__class__.__name__}",
+            }
+            _atomic_write_json(state_path, failed_state)
+            raise Fail("talk.spawn_failed", f"Could not start installer process: {exc.__class__.__name__}")
+
+        _SPAWNED_PROCS[proc.pid] = proc
+        now = _utc_now()
+        existing = _read_json(state_path)
+        child_advanced = (
+            existing.get("run_id") == run_id
+            and (
+                (existing.get("pid") and existing.get("pid") != proc.pid)
+                or existing.get("phase") not in ("", "starting", None)
+            )
         )
-    else:
-        popen_kwargs["start_new_session"] = True
+        if not child_advanced:
+            live_state = {
+                **initial_state,
+                "pid": proc.pid,
+                "updated_at": now,
+            }
+            _atomic_write_json(state_path, live_state)
 
-    try:
-        with log_path.open("ab") as log_fh:
-            proc = subprocess.Popen(cmd, stdout=log_fh, stderr=subprocess.STDOUT, **popen_kwargs)
-    except OSError as exc:
-        def _mark_spawn_err():
-            st = _read_json(state_path)
-            st.update(state="failed", phase="starting", updated_at=_utc_now(),
-                      finished_at=_utc_now(), last_error=f"Could not start installer: {exc.__class__.__name__}")
-            _atomic_write_json(state_path, st)
+        return {
+            "ok": True,
+            "backend": backend,
+            "state": "installing",
+            "phase": "starting",
+            "pid": proc.pid,
+            "pid_alive": _pid_is_alive(proc.pid),
+            "repo_url": spec["repo_url"],
+            "reuse_system_torch": reuse_system_torch,
+            "installed_path": f"data/runtime/{backend}",
+            "started_at": started_at,
+            "updated_at": now,
+            "log_path": f"data/runtime/{backend}/install.log",
+            "state_path": f"data/runtime/{backend}/install_state.json",
+        }
 
-        _with_state_lock(lock_path, _mark_spawn_err)
-        raise Fail("talk.spawn_failed", f"Could not start installer process: {exc.__class__.__name__}")
-
-    _SPAWNED_PROCS[proc.pid] = proc
-
-    def _record_pid():
-        st = _read_json(state_path)
-        if st.get("run_id") == run_id and st.get("state") == "installing" and not st.get("pid"):
-            st["pid"] = proc.pid
-            st["updated_at"] = _utc_now()
-            _atomic_write_json(state_path, st)
-
-    _with_state_lock(lock_path, _record_pid)
-
-    return {
-        "ok": True,
-        "backend": backend,
-        "state": "installing",
-        "phase": "starting",
-        "pid": proc.pid,
-        "pid_alive": _pid_is_alive(proc.pid),
-        "repo_url": spec["repo_url"],
-        "reuse_system_torch": reuse_system_torch,
-        "installed_path": f"data/runtime/{backend}",
-        "started_at": started_at,
-        "updated_at": _utc_now(),
-        "log_path": f"data/runtime/{backend}/install.log",
-        "state_path": f"data/runtime/{backend}/install_state.json",
-    }
+    return _with_state_lock(lock_path, _start_locked)
 
 
 def remove_runtime(app: Path, backend: str) -> dict:
@@ -876,28 +917,33 @@ def remove_runtime(app: Path, backend: str) -> dict:
     app = local_path(app)
     runtime_root = local_path(app, "data", "runtime")
     bdir = local_path(app, "data", "runtime", backend)
-    current = backend_install_status(app, backend)
-    if current["state"] == "installing" and current["pid_alive"]:
-        raise Fail(
-            "talk.conflict",
-            f"Cannot remove {backend} runtime while install is active (pid {current['pid']})",
-            status=409,
-        )
-    existed = bdir.exists()
-    if existed:
-        _safe_rmtree_child(runtime_root, bdir)
-    tmp_req = runtime_root / ".tmp" / f"{backend}_requirements_filtered.txt"
-    if tmp_req.is_file() and not tmp_req.is_symlink():
-        try:
-            tmp_req.unlink()
-        except OSError:
-            pass
-    return {
-        "ok": True,
-        "backend": backend,
-        "removed": existed,
-        "removed_path": f"data/runtime/{backend}",
-    }
+    lock_path = _backend_lock_path(app, backend)
+
+    def _remove_locked() -> dict:
+        current = backend_install_status(app, backend)
+        if current["state"] == "installing" and current["pid_alive"]:
+            raise Fail(
+                "talk.conflict",
+                f"Cannot remove {backend} runtime while install is active (pid {current['pid']})",
+                status=409,
+            )
+        existed = bdir.exists()
+        if existed:
+            _safe_rmtree_child(runtime_root, bdir)
+        tmp_req = runtime_root / ".tmp" / f"{backend}_requirements_filtered.txt"
+        if tmp_req.is_file() and not tmp_req.is_symlink():
+            try:
+                tmp_req.unlink()
+            except OSError:
+                pass
+        return {
+            "ok": True,
+            "backend": backend,
+            "removed": existed,
+            "removed_path": f"data/runtime/{backend}",
+        }
+
+    return _with_state_lock(lock_path, _remove_locked)
 
 
 def _run_logged_step(
@@ -999,7 +1045,7 @@ def run_install_worker(
 
     state_path = local_path(app, "data", "runtime", backend, "install_state.json")
     log_path = local_path(app, "data", "runtime", backend, "install.log")
-    lock_path = local_path(app, "data", "runtime", backend, ".install.lock")
+    lock_path = _backend_lock_path(app, backend)
     receipt_path = local_path(app, "data", "runtime", backend, "install.json")
 
     prev = _read_json(state_path)
@@ -1065,23 +1111,47 @@ def run_install_worker(
             )
             for wname, wbak in preserved_weights:
                 wdest = repo_dir / wname
-                if wdest.is_dir() and not wdest.is_symlink():
+                if wdest.is_symlink():
+                    wdest.unlink()
+                elif wdest.is_dir():
                     _safe_rmtree_child(repo_dir, wdest)
+                elif wdest.exists():
+                    wdest.unlink()
                 shutil.move(str(wbak), str(wdest))
                 append_log(f"Restored user-staged {wname}/ into freshly cloned repo.")
         except BaseException:
             # Restore preserved weights on clone failure so user never loses downloaded models!
             if preserved_weights:
+                if repo_dir.is_symlink() or (repo_dir.exists() and not repo_dir.is_dir()):
+                    repo_dir.unlink()
                 repo_dir.mkdir(parents=True, exist_ok=True)
                 for wname, wbak in preserved_weights:
-                    if wbak.exists():
+                    if not wbak.exists():
+                        continue
+                    try:
                         wdest = repo_dir / wname
-                        if not wdest.exists():
-                            shutil.move(str(wbak), str(wdest))
+                        if wdest.is_symlink():
+                            wdest.unlink()
+                        elif wdest.is_dir():
+                            _safe_rmtree_child(repo_dir, wdest)
+                        elif wdest.exists():
+                            wdest.unlink()
+                        shutil.move(str(wbak), str(wdest))
+                        append_log(f"Restored user-staged {wname}/ after clone failure.")
+                    except OSError as restore_exc:
+                        append_log(f"WARNING: Could not restore {wname}/ (kept safely in {wbak.parent.name}): {restore_exc}")
             raise
         finally:
-            if weights_backup_root.exists():
-                _safe_rmtree_child(bdir, weights_backup_root)
+            if (
+                weights_backup_root.exists()
+                and not weights_backup_root.is_symlink()
+                and weights_backup_root.is_dir()
+                and not any(weights_backup_root.iterdir())
+            ):
+                try:
+                    weights_backup_root.rmdir()
+                except OSError:
+                    pass
 
         # Phase 2: Create isolated venv
         current_phase = "creating_venv"
