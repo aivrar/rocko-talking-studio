@@ -2,8 +2,8 @@
   "schema_version": 1,
   "app_id": "rocko-talking-studio",
   "name": "Rocko Talking Studio",
-  "version": "0.3.2",
-  "description": "Talking-head lip-sync and expressive portrait animation with 1-click isolated MuseTalk and LivePortrait installers.",
+  "version": "0.3.3",
+  "description": "Talking-head lip-sync, WAV audio pre-check, script-to-shot batch planning, and expressive portrait animation with 1-click isolated MuseTalk and LivePortrait installers.",
   "tier": 2,
   "uses_rocko_components": [],
   "isolate_from_shared": true,
@@ -621,8 +621,196 @@
         "required": ["ok"],
         "additionalProperties": false
       }
+    },
+    {
+      "name": "audio_inspect",
+      "description": "Inspect a PCM WAV take for duration, sample rate, channels, bit depth, peak/RMS dBFS, leading/trailing silence, clipping, and lip-sync readiness.",
+      "handler": "python",
+      "permissions": ["data.read", "workspace.read"],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "audio_ref": {"type": "string", "maxLength": 71},
+          "relative_path": {"type": "string", "maxLength": 240},
+          "session_id": {"type": "string", "maxLength": 64},
+          "silence_threshold_dbfs": {"type": "number", "minimum": -80, "maximum": -10},
+          "fps": {"type": "integer", "minimum": 1, "maximum": 60}
+        },
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {"type": "boolean"},
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {"type": "string"},
+              "message": {"type": "string"},
+              "current_revision": {"type": "integer"}
+            },
+            "additionalProperties": false
+          },
+          "source": {"type": "string", "enum": ["inbox", "workspace"]},
+          "source_label": {"type": "string"},
+          "sha256": {"type": "string"},
+          "bytes": {"type": "integer"},
+          "duration_s": {"type": "number"},
+          "speech_active_s": {"type": "number"},
+          "estimated_frames": {"type": "integer"},
+          "fps": {"type": "integer"},
+          "sample_rate": {"type": "integer"},
+          "channels": {"type": "integer"},
+          "bit_depth": {"type": "integer"},
+          "total_frames": {"type": "integer"},
+          "peak_dbfs": {"type": "number"},
+          "rms_dbfs": {"type": "number"},
+          "leading_silence_ms": {"type": "integer"},
+          "trailing_silence_ms": {"type": "integer"},
+          "clipping_count": {"type": "integer"},
+          "verdict": {"type": "string", "enum": ["ready", "warning", "fail"]},
+          "ready_for_lipsync": {"type": "boolean"},
+          "summary": {"type": "string"},
+          "issues": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "object",
+              "properties": {
+                "level": {"type": "string", "enum": ["error", "warning"]},
+                "message": {"type": "string"}
+              },
+              "additionalProperties": false
+            }
+          },
+          "recommendations": {
+            "type": "array",
+            "maxItems": 12,
+            "items": {"type": "string"}
+          }
+        },
+        "required": ["ok"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "batch_plan",
+      "description": "Parse a multi-line script into ordered talking-head shots with WPM durations, emotion tags, and framing presets, saving plans in the session store.",
+      "handler": "python",
+      "permissions": ["data.read", "data.write"],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "action": {"type": "string", "enum": ["create", "list", "get", "delete"]},
+          "plan_id": {"type": "string", "maxLength": 64},
+          "session_id": {"type": "string", "maxLength": 64},
+          "name": {"type": "string", "maxLength": 120},
+          "script": {"type": "string", "maxLength": 12000},
+          "wpm": {"type": "integer", "minimum": 80, "maximum": 260},
+          "fps": {"type": "integer", "minimum": 1, "maximum": 60},
+          "default_framing": {
+            "type": "string",
+            "enum": ["extreme_closeup", "closeup", "medium_closeup", "medium", "wide_bust"]
+          },
+          "default_emotion": {
+            "type": "string",
+            "enum": ["neutral", "warm", "happy", "excited", "serious", "curious", "empathetic", "confident", "calm", "surprised"]
+          },
+          "pause_between_shots_s": {"type": "number", "minimum": 0, "maximum": 5},
+          "sync_to_session": {"type": "boolean"},
+          "expected_revision": {"type": "integer", "minimum": 0},
+          "offset": {"type": "integer", "minimum": 0, "maximum": 200}
+        },
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "ok": {"type": "boolean"},
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {"type": "string"},
+              "message": {"type": "string"},
+              "current_revision": {"type": "integer"}
+            },
+            "additionalProperties": false
+          },
+          "action": {"type": "string", "enum": ["create", "list", "get", "delete"]},
+          "plan_id": {"type": "string"},
+          "session_id": {"type": "string"},
+          "session_revision": {"type": "integer"},
+          "deleted": {"type": "boolean"},
+          "plan": {
+            "type": "object",
+            "properties": {
+              "id": {"type": "string"},
+              "session_id": {"type": "string"},
+              "name": {"type": "string"},
+              "wpm": {"type": "integer"},
+              "fps": {"type": "integer"},
+              "default_framing": {"type": "string"},
+              "pause_between_shots_s": {"type": "number"},
+              "shot_count": {"type": "integer"},
+              "total_words": {"type": "integer"},
+              "total_duration_s": {"type": "number"},
+              "total_frames": {"type": "integer"},
+              "created_at": {"type": "integer"},
+              "shots": {
+                "type": "array",
+                "maxItems": 64,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "index": {"type": "integer"},
+                    "speaker": {"type": "string"},
+                    "text": {"type": "string"},
+                    "word_count": {"type": "integer"},
+                    "emotion": {"type": "string"},
+                    "framing": {"type": "string"},
+                    "bbox_shift": {"type": "integer"},
+                    "estimated_duration_s": {"type": "number"},
+                    "estimated_frames": {"type": "integer"},
+                    "start_s": {"type": "number"},
+                    "end_s": {"type": "number"},
+                    "motion_region": {"type": "string"},
+                    "motion_strength": {"type": "number"},
+                    "eye_retargeting": {"type": "boolean"},
+                    "lip_retargeting": {"type": "boolean"}
+                  },
+                  "additionalProperties": false
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          "plans": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {"type": "string"},
+                "session_id": {"type": "string"},
+                "name": {"type": "string"},
+                "wpm": {"type": "integer"},
+                "fps": {"type": "integer"},
+                "default_framing": {"type": "string"},
+                "shot_count": {"type": "integer"},
+                "total_words": {"type": "integer"},
+                "total_duration_s": {"type": "number"},
+                "created_at": {"type": "integer"}
+              },
+              "additionalProperties": false
+            }
+          },
+          "next_offset": {"type": "integer"}
+        },
+        "required": ["ok"],
+        "additionalProperties": false
+      }
     }
   ],
-  "permissions": ["data.read", "data.write", "network", "gpu.use"],
+  "permissions": ["data.read", "data.write", "workspace.read", "network", "gpu.use"],
   "source": {"kind": "local"}
 }

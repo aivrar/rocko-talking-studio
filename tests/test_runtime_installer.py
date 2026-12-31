@@ -313,8 +313,8 @@ class RuntimeInstallerTests(unittest.TestCase):
             self.skipTest("agent_rocko.rocko_apps_contracts not installed in this python")
         root = Path(__file__).resolve().parents[1]
         m = load_manifest_file(root / "rocko-app.json")
-        self.assertEqual(m.version, "0.3.2")
-        self.assertEqual(len(m.tools), 11)
+        self.assertEqual(m.version, "0.3.3")
+        self.assertEqual(len(m.tools), 13)
 
         # Validate live outputs against output_schema
         st_all = call(self.env, "runtime_install_status", {"backend": "all"})
@@ -575,7 +575,7 @@ class RuntimeInstallerTests(unittest.TestCase):
     def test_manifest_and_ui_have_v030_talking_engines_panel(self):
         root = Path(__file__).resolve().parents[1]
         manifest = json.loads((root / "rocko-app.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["version"], "0.3.2")
+        self.assertEqual(manifest["version"], "0.3.3")
         tool_names = {t["name"] for t in manifest["tools"]}
         self.assertTrue({"runtime_install", "runtime_install_status", "runtime_remove"}.issubset(tool_names))
         for t in manifest["tools"]:

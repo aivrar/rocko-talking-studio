@@ -8,7 +8,7 @@ from contextlib import closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import portrait, runner, store  # noqa: E402
+import portrait, runner, store, studio_tools  # noqa: E402
 from store import Fail  # noqa: E402
 
 
@@ -323,10 +323,214 @@ def runtime_remove(a, ctx):
     return result
 
 
+def audio_inspect(a, ctx):
+    app = app_dir(ctx)
+    audio_ref = a.get("audio_ref", "")
+    relative_path = a.get("relative_path", "")
+    session_id = a.get("session_id", "")
+
+    if not isinstance(audio_ref, str) or not isinstance(relative_path, str) or not isinstance(session_id, str):
+        raise Fail("talk.invalid_argument", "audio_ref, relative_path, and session_id must be strings")
+
+    audio_ref = audio_ref.strip()
+    relative_path = relative_path.strip()
+    session_id = session_id.strip()
+
+    chosen = sum(bool(x) for x in (audio_ref, relative_path, session_id))
+    if chosen == 0:
+        raise Fail("talk.invalid_argument", "Provide one of audio_ref, relative_path, or session_id")
+    if chosen > 1:
+        raise Fail("talk.invalid_argument", "Provide only one of audio_ref, relative_path, or session_id")
+
+    thresh = a.get("silence_threshold_dbfs", studio_tools.DEFAULT_SILENCE_THRESHOLD_DBFS)
+    if isinstance(thresh, bool) or not isinstance(thresh, (int, float)) or not -80.0 <= thresh <= -10.0:
+        raise Fail("talk.invalid_argument", "silence_threshold_dbfs must be a number -80..-10")
+
+    fps = a.get("fps")
+    if fps is not None:
+        fps = _int(a, "fps", 1, 60)
+
+    if session_id:
+        with _ro(ctx) as c:
+            s = store.get(c, _sid({"session_id": session_id}))
+        if not s["audio_ref"]:
+            raise Fail("talk.not_ready", "Session audio_ref is not set")
+        audio_ref = s["audio_ref"]
+        if fps is None:
+            fps = int(s["fps"])
+
+    if fps is None:
+        fps = 25
+
+    if audio_ref:
+        if not store.REF.fullmatch(audio_ref) or not audio_ref:
+            raise Fail("talk.invalid_argument", "audio_ref must be sha256:<64 hex>")
+        wav_path, problem = store.inbox(app, audio_ref)
+        if problem or wav_path is None:
+            raise Fail("talk.not_found", f"Audio inbox lookup failed: {problem}")
+        if wav_path.suffix.lower() != ".wav":
+            raise Fail("talk.invalid_audio", "audio_inspect supports uncompressed PCM .wav files only")
+        return studio_tools.analyze_wav(
+            wav_path,
+            source="inbox",
+            source_label=audio_ref,
+            silence_threshold_dbfs=float(thresh),
+            fps=fps,
+        )
+
+    ws_root, source_kind = studio_tools.resolve_safe_workspace_root(app, ctx)
+    wav_path, norm_rel = studio_tools.resolve_safe_relative_wav(ws_root, relative_path)
+    return studio_tools.analyze_wav(
+        wav_path,
+        source=source_kind,
+        source_label=norm_rel,
+        silence_threshold_dbfs=float(thresh),
+        fps=fps,
+    )
+
+
+def _batch_response(result):
+    # Keep every shot and its timing. Shorten only the returned previews,
+    # accounting for JSON escaping and leaving room for the host envelope.
+    if len(json.dumps(result)) > 35000:
+        shots = result["plan"]["shots"]
+        texts = [shot.pop("text") for shot in shots]
+        for shot in shots:
+            shot["text"] = ""
+        budget = (35000 - len(json.dumps(result))) // len(shots)
+        for shot, text in zip(shots, texts):
+            if len(json.dumps(text)) - 2 <= budget:
+                shot["text"] = text
+                continue
+            remaining = budget - 6  # escaped ellipsis
+            for i, char in enumerate(text):
+                remaining -= len(json.dumps(char)) - 2
+                if remaining < 0:
+                    shot["text"] = text[:i] + "…"
+                    break
+    return result
+
+
+def batch_plan(a, ctx):
+    app_dir(ctx)
+    action = a.get("action", "create")
+    if action not in ("create", "list", "get", "delete"):
+        raise Fail("talk.invalid_argument", "action must be create, list, get, or delete")
+
+    if action == "list":
+        offset = a.get("offset", 0)
+        if type(offset) is not int or not 0 <= offset <= 200:
+            raise Fail("talk.invalid_argument", "offset must be an integer 0..200")
+        session_id = a.get("session_id", "")
+        if not isinstance(session_id, str) or len(session_id) > 64:
+            raise Fail("talk.invalid_argument", "session_id must be text up to 64 characters")
+        with _ro(ctx) as c:
+            rows = store.list_batch_plans(c, offset, session_id=session_id.strip())
+        items = []
+        result = {"ok": True, "action": "list", "plans": items}
+        remaining = 35000 - len(json.dumps(result))
+        for row in rows:
+            remaining -= len(json.dumps(row)) + 2
+            if remaining < 0:
+                result["next_offset"] = offset + len(items)
+                break
+            items.append(row)
+        return result
+
+    if action == "get":
+        pid = a.get("plan_id")
+        if not isinstance(pid, str) or not 0 < len(pid) <= 64:
+            raise Fail("talk.invalid_argument", "plan_id must be a non-empty string")
+        with _ro(ctx) as c:
+            plan = store.get_batch_plan(c, pid)
+        return _batch_response({"ok": True, "action": "get", "plan_id": pid, "plan": plan})
+
+    if action == "delete":
+        need_write(ctx)
+        pid = a.get("plan_id")
+        if not isinstance(pid, str) or not 0 < len(pid) <= 64:
+            raise Fail("talk.invalid_argument", "plan_id must be a non-empty string")
+        with closing(store.connect(ctx["db_path"])) as c:
+            deleted = store.delete_batch_plan(c, pid)
+        return {"ok": True, "action": "delete", "plan_id": pid, "deleted": deleted}
+
+    # action == "create"
+    need_write(ctx)
+    session_id = a.get("session_id", "")
+    if session_id is None:
+        session_id = ""
+    if not isinstance(session_id, str) or len(session_id) > 64:
+        raise Fail("talk.invalid_argument", "session_id must be text up to 64 characters")
+    session_id = session_id.strip()
+
+    expected_revision = a.get("expected_revision")
+    if expected_revision is not None:
+        expected_revision = _int(a, "expected_revision", 0, 2**31)
+
+    wpm = _int(a, "wpm", 80, 260) if a.get("wpm") is not None else 150
+    fps = _int(a, "fps", 1, 60) if a.get("fps") is not None else None
+    default_framing = a.get("default_framing", "medium_closeup")
+    default_emotion = a.get("default_emotion", "neutral")
+    pause_s = a.get("pause_between_shots_s", 0.4)
+    if isinstance(pause_s, bool) or not isinstance(pause_s, (int, float)) or not 0.0 <= pause_s <= 5.0:
+        raise Fail("talk.invalid_argument", "pause_between_shots_s must be a number 0..5")
+
+    sync_to_session = a.get("sync_to_session", False)
+    if not isinstance(sync_to_session, bool):
+        raise Fail("talk.invalid_argument", "sync_to_session must be a boolean")
+    if not session_id and (sync_to_session or expected_revision is not None):
+        raise Fail("talk.invalid_argument", "Session sync and revision checks require a session_id")
+
+    script = a.get("script")
+    raw_name = a.get("name", "")
+    if not isinstance(raw_name, str) or len(raw_name) > 120:
+        raise Fail("talk.invalid_argument", "name must be text up to 120 characters")
+
+    with closing(store.connect(ctx["db_path"])) as c:
+        sess = store.get(c, session_id) if session_id else None
+        if script is None:
+            if sess is None:
+                raise Fail("talk.invalid_argument", "Provide script or a session_id with a saved script")
+            script = sess["script"]
+        if fps is None:
+            fps = int(sess["fps"]) if sess is not None else 25
+        plan_name = raw_name.strip() or (f"{sess['name']} Batch" if sess is not None else "Talking-Head Batch Plan")
+        plan_name = plan_name[:120]
+
+        parsed = studio_tools.parse_script_to_shots(
+            script,
+            wpm=wpm,
+            fps=fps,
+            default_framing=default_framing,
+            default_emotion=default_emotion,
+            pause_between_shots_s=float(pause_s),
+        )
+        stored, session_rev = store.save_batch_plan(
+            c,
+            parsed,
+            name=plan_name,
+            session_id=session_id,
+            expected_revision=expected_revision,
+            sync_script=script if (sync_to_session and session_id) else None,
+        )
+
+    out = {
+        "ok": True,
+        "action": "create",
+        "plan_id": stored["id"],
+        "session_id": session_id,
+        "plan": stored,
+    }
+    if session_rev is not None:
+        out["session_revision"] = session_rev
+    return _batch_response(out)
+
+
 TOOLS = {f.__name__: f for f in (
     session_list, session_get, session_save, preflight,
     lipsync_render, render_list, runtime_status, portrait_animate,
     runtime_install, runtime_install_status, runtime_remove,
+    audio_inspect, batch_plan,
 )}
 
 

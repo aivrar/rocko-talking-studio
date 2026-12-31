@@ -1,15 +1,67 @@
 ---
 name: rocko-talking-studio
-description: "Install isolated MuseTalk and LivePortrait runtimes, manage avatar sessions, plan LivePortrait motion, and render speech or combined MP4s for VME."
+description: "Install isolated MuseTalk and LivePortrait runtimes, pre-check WAV narration takes, plan multi-shot talking-head scripts, manage avatar sessions, plan LivePortrait motion, and render speech or combined MP4s for VME."
 ---
 
 # Rocko Talking Studio
+
+## Tool Side-Effect Matrix (All 13 Tools)
+
+Start every co-drive pass with read-only tools (`runtime_status`, `runtime_install_status`, `session_list`, `session_get`, `preflight`, `audio_inspect`) before invoking any state mutation, installer, or GPU render.
+
+| Tool | Permissions | Side Effect | Revision / Conflict Guard | Consent / GPU Gate |
+| --- | --- | --- | --- | --- |
+| `session_list` | `data.read` | Read-only (SQLite) | None | None |
+| `session_get` | `data.read` | Read-only (SQLite) | None | None |
+| `session_save` | `data.read`, `data.write` | DB write (`talk_sessions` + host watermark) | Pass `expected_revision`; returns `talk.revision_conflict` with `current_revision` | None |
+| `preflight` | `data.read` | Read-only (SQLite + inbox SHA-256 + runtime probe) | None | None |
+| `audio_inspect` | `data.read`, `workspace.read` | Read-only (pure-stdlib PCM WAV analysis) | None | Strictly blocks `C:`, `/mnt/c`, `..`, symlinks, protected paths |
+| `batch_plan` | `data.read`, `data.write` | `list`/`get`: Read-only; `create`/`delete`: DB write (`talk_batch_plans` + watermark) | Optional `expected_revision` when bound to `session_id` (returns `talk.revision_conflict`) | None |
+| `render_list` | `data.read` | Read-only (reconciles dead render PIDs when writable) | None | None |
+| `runtime_status` | `data.read` | Read-only (probes venvs, entrypoints, weights) | None | Installs nothing |
+| `runtime_install_status` | `data.read` | Read-only (install state, PID liveness, log tail) | None | Installs nothing |
+| `lipsync_render` | `data.read`, `data.write`, `gpu.use` | DB write + disk write (`data/outputs/<id>.mp4`) | Records render row & active PID | Requires host GPU lease (`gpu_lease_id`) |
+| `portrait_animate` | `data.read`, `data.write`, `gpu.use` | `mode: "plan"`: Read-only; `mode: "render"`: DB + disk write | Reports session revision in plan | `mode: "render"` requires host GPU lease |
+| `runtime_install` | `data.read`, `data.write`, `network` | Disk write (`data/runtime/<backend>`) + background clone/pip | Refuses `409 talk.conflict` during active install or render | Requires explicit `accept_license: true` |
+| `runtime_remove` | `data.read`, `data.write` | Disk delete (`data/runtime/<backend>`) | Refuses `409 talk.conflict` during active install or render | Destructive reset of installed runtime |
 
 ## Select and protect the take
 
 Use only portraits, performances and voice recordings cleared for this use. Confirm the speaker has authorized the script and synthetic portrayal. Keep private speech and media out of diagnostic messages. Prefer a single unobstructed face with visible jaw and eyes. Inspect the driving clip for cuts, occlusions and turns beyond the portrait's visible features.
 
 Call `session_list` with offset 0 and page by `next_offset`. Match the session by ID and confirm references with `session_get`. For a new take omit the ID and revision. Start with `bbox_shift` 0 and `fps` 25 for a 25 fps speech timeline. Supply the approved transcript as `script` and the staged recording as `audio_ref`. Script text alone does not synthesize the recording. For edits send the complete desired session with its ID and latest `expected_revision`. On `talk.revision_conflict` reload and reconcile changes, especially paired script and speech edits. Check the saved references again before planning.
+
+## Audio pre-check (`audio_inspect`)
+
+Before queuing a GPU lip-sync render, inspect the PCM WAV take with `audio_inspect` (pure Python stdlib `wave` + `struct`, supporting 8/16/24/32-bit uncompressed PCM WAV):
+
+- Supply exactly one target: `session_id` (reads the session's staged `audio_ref`), `audio_ref` (`sha256:<64 hex>` in `data/inbox/`), or `relative_path` (a forward-slash relative `.wav` inside the active workspace or app folder).
+- Optional tuning: `silence_threshold_dbfs` (`-80..-10`, default `-45`) and `fps` (`1..60`, default `25` or session FPS).
+- Returns exact `duration_s`, `speech_active_s`, `estimated_frames`, `sample_rate`, `channels`, `bit_depth`, `peak_dbfs`, `rms_dbfs`, `leading_silence_ms`, `trailing_silence_ms`, `clipping_count`, `verdict` (`ready` | `warning` | `fail`), `ready_for_lipsync`, `issues`, and `recommendations`.
+- Path guard strictly rejects `C:\`, `/mnt/c`, `..` traversal, backslashes, symlinks, Windows reserved names, and protected folders (`.git`, `.venv`, `.rocko`, `.env`).
+
+## Multi-shot script batch planning (`batch_plan`)
+
+Use `batch_plan` to break a multi-line script into ordered talking-head shots saved in `talk_batch_plans` (with `action: "create" | "list" | "get" | "delete"`):
+
+- One spoken shot per non-empty line (comment lines beginning with `#` are skipped, up to `64` shots per batch plan).
+- Inline director tags at the start of a line or after a `SPEAKER:` prefix set emotion and framing presets:
+  - **Emotions:** `neutral`, `warm`, `happy`, `excited`, `serious`, `curious`, `empathetic`, `confident`, `calm`, `surprised` (plus aliases like `smile`, `friendly`, `focused`, `energetic`). Each maps to recommended LivePortrait motion hints.
+  - **Framing presets:** `extreme_closeup` (`+6`), `closeup` (`+4`), `medium_closeup` (`0`), `medium` (`-4`), `wide_bust` (`-8`) with automatic `bbox_shift` recommendations.
+- Example:
+
+```json
+{
+  "action": "create",
+  "name": "Product Launch Intro",
+  "wpm": 150,
+  "fps": 25,
+  "default_framing": "medium_closeup",
+  "script": "[warm] [medium_closeup] Welcome back to Agent Rocko!\n[serious] [closeup] Every model stays local on your portable drive."
+}
+```
+
+- When linked to `session_id`, pass `expected_revision`; set `sync_to_session: true` only when you also intend to overwrite the session's `script` and `fps` in the same atomic transaction.
 
 ## 1-click runtime installation & removal
 
@@ -32,9 +84,10 @@ Check first, middle and last consonant closures against audio. At 25 fps a frame
 ## Stage and dispatch
 
 1. Put the avatar, clip, and speech assets in `data/inbox` as `<sha256>.<extension>`. Supply them as `sha256:<digest>` references. The app verifies their content hashes.
-2. Use `session_save` with `name`, `avatar_ref`, `audio_ref`, `script`, `bbox_shift` (−50 to 50), and `fps` (1 to 60). Use an empty reference for optional media. Read the latest revision with `session_get` before updating a session. If a list returns `next_offset`, pass it as `offset` for the next page.
-3. Call `runtime_status`, `runtime_install_status`, or open **Talking Engines (1-Click Install)** in Canvas. `lipsync_render` and `portrait_animate` automatically discover and execute inside `data/runtime/<backend>/venv` and `data/runtime/<backend>/repo` (with backward compatibility for legacy `data/runtime/venv`, `data/runtime/src`, and `data/runtime/liveportrait`).
-4. Use `preflight` with the session ID and optional engine. The default is `musetalk`. Supply `driving_ref` for `liveportrait` or `combined`. LivePortrait uses a PNG, JPEG or WebP still and an MP4, MOV, AVI or WebM driving clip. Combined mode also needs the session's speech audio.
+2. Run `audio_inspect` on the speech WAV take to verify peak/RMS levels, zero clipping, and tight silence margins before queuing GPU work.
+3. Use `session_save` with `name`, `avatar_ref`, `audio_ref`, `script`, `bbox_shift` (−50 to 50), and `fps` (1 to 60). Use an empty reference for optional media. Read the latest revision with `session_get` before updating a session. If a list returns `next_offset`, pass it as `offset` for the next page.
+4. Call `runtime_status`, `runtime_install_status`, or open **Talking Engines (1-Click Install)** in Canvas. `lipsync_render` and `portrait_animate` automatically discover and execute inside `data/runtime/<backend>/venv` and `data/runtime/<backend>/repo` (with backward compatibility for legacy `data/runtime/venv`, `data/runtime/src`, and `data/runtime/liveportrait`).
+5. Use `preflight` with the session ID and optional engine. The default is `musetalk`. Supply `driving_ref` for `liveportrait` or `combined`. LivePortrait uses a PNG, JPEG or WebP still and an MP4, MOV, AVI or WebM driving clip. Combined mode also needs the session's speech audio.
 
 ## Plan and render
 
@@ -90,6 +143,18 @@ Create or update a session. Stale expected_revision returns talk.revision_confli
 Check inbox files, hashes and runtime before rendering.
 
 `{session_id:text≤64, engine?:musetalk|liveportrait|combined, driving_ref?:text≤71, motion?:{region?:all|pose|exp|eyes|lip, strength?:number 0..2, eye_retargeting?:boolean, lip_retargeting?:boolean}}`
+
+### audio_inspect
+
+Inspect a PCM WAV take for duration, sample rate, channels, bit depth, peak/RMS dBFS, leading/trailing silence, clipping, and lip-sync readiness.
+
+`{audio_ref?:text≤71, relative_path?:text≤240, session_id?:text≤64, silence_threshold_dbfs?:number -80..-10, fps?:integer 1..60}`
+
+### batch_plan
+
+Parse a multi-line script into ordered talking-head shots with WPM durations, emotion tags, and framing presets, saving plans in the session store.
+
+`{action?:create|list|get|delete, plan_id?:text≤64, session_id?:text≤64, name?:text≤120, script?:text≤12000, wpm?:integer 80..260, fps?:integer 1..60, default_framing?:extreme_closeup|closeup|medium_closeup|medium|wide_bust, default_emotion?:neutral|warm|happy|excited|serious|curious|empathetic|confident|calm|surprised, pause_between_shots_s?:number 0..5, sync_to_session?:boolean, expected_revision?:integer 0..∞, offset?:integer 0..200}`
 
 ### lipsync_render
 

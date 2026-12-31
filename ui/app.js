@@ -9,6 +9,8 @@ const $ = (id) => document.getElementById(id);
 let host = null;
 let sessions = [];
 let renders = [];
+let batchPlans = [];
+let activeBatchPlan = null;
 let selected = null;
 let formDirty = false;
 let remoteConflict = null;
@@ -89,22 +91,36 @@ async function api(tool, args = {}) {
   return res;
 }
 
+async function readBatchPlans() {
+  const items = [];
+  let offset = 0;
+  do {
+    const page = await api('batch_plan', { action: 'list', offset });
+    items.push(...(page.plans || []));
+    offset = page.next_offset;
+  } while (offset !== undefined);
+  return items;
+}
+
 async function refresh() {
-  const [sess, rend, rt, inst] = await Promise.all([
+  const [sess, rend, rt, inst, plans] = await Promise.all([
     readList('session_list', 'sessions'),
     readList('render_list', 'renders'),
     api('runtime_status'),
     api('runtime_install_status', { backend: 'all' }),
+    readBatchPlans().catch(() => []),
   ]);
   sessions = sess;
   renders = rend;
   runtime = rt;
   installStatuses = inst.backends || {};
+  batchPlans = plans;
   syncEngine();
   renderRt(runtime);
   renderEngines();
   renderSessions();
   renderRenders();
+  renderBatchPlanList();
   syncInstallPolling();
 }
 
@@ -175,6 +191,13 @@ function stateTone(state) {
   return '';
 }
 
+function verdictTone(verdict) {
+  if (verdict === 'ready') return 'ok';
+  if (verdict === 'warning') return 'warn';
+  if (verdict === 'fail') return 'danger';
+  return '';
+}
+
 function syncEngine(clear = false) {
   const engine = $('s-engine').value;
   $('motion-fields').hidden = engine === 'musetalk';
@@ -193,6 +216,176 @@ function syncEngine(clear = false) {
       : engineNames[engine] + (ready[engine] ? ': Ready' : ': Setup Required');
   }
   if (clear) $('issues').replaceChildren();
+}
+
+function makeMetricCard(label, value) {
+  const card = document.createElement('div');
+  card.className = 'metric-card';
+  const lbl = document.createElement('span');
+  lbl.className = 'metric-label';
+  lbl.textContent = label;
+  const val = document.createElement('span');
+  val.className = 'metric-value';
+  val.textContent = value;
+  card.append(lbl, val);
+  return card;
+}
+
+function syncAudioSourceField() {
+  const mode = $('ai-source')?.value || 'session';
+  const wrap = $('ai-target-wrap');
+  const input = $('ai-target');
+  if (!wrap || !input) return;
+  wrap.hidden = mode === 'session';
+  input.placeholder = mode === 'ref'
+    ? 'sha256:<64 hex chars> in data/inbox/'
+    : 'Relative forward-slash path (e.g. takes/intro.wav)';
+}
+
+function renderAudioInspection(res) {
+  const verdictEl = $('ai-verdict');
+  const summaryEl = $('ai-summary');
+  const metricsEl = $('ai-metrics');
+  const issuesEl = $('ai-issues');
+
+  const labelMap = { ready: 'Lip-Sync Ready', warning: 'Warnings', fail: 'Not Ready' };
+  verdictEl.textContent = labelMap[res.verdict] || res.verdict;
+  const tone = verdictTone(res.verdict);
+  if (tone) verdictEl.dataset.tone = tone;
+  else delete verdictEl.dataset.tone;
+
+  summaryEl.textContent = res.summary || '';
+  metricsEl.replaceChildren(
+    makeMetricCard('Duration', `${Number(res.duration_s).toFixed(2)} s`),
+    makeMetricCard('Active Speech', `${Number(res.speech_active_s).toFixed(2)} s`),
+    makeMetricCard('Sample Rate', `${res.sample_rate} Hz`),
+    makeMetricCard('Format', `${res.channels}ch · ${res.bit_depth}-bit`),
+    makeMetricCard('Peak', `${Number(res.peak_dbfs).toFixed(2)} dBFS`),
+    makeMetricCard('RMS', `${Number(res.rms_dbfs).toFixed(2)} dBFS`),
+    makeMetricCard('Silence L / T', `${res.leading_silence_ms} / ${res.trailing_silence_ms} ms`),
+    makeMetricCard('Clipping', `${res.clipping_count} samples`),
+  );
+  metricsEl.hidden = false;
+
+  issuesEl.replaceChildren();
+  for (const issue of res.issues || []) {
+    const item = document.createElement('div');
+    item.className = 'notice';
+    item.dataset.tone = issue.level === 'error' ? 'danger' : 'warn';
+    item.textContent = issue.message;
+    issuesEl.append(item);
+  }
+  for (const rec of res.recommendations || []) {
+    const item = document.createElement('div');
+    item.className = 'engine-meta';
+    item.textContent = `• ${rec}`;
+    issuesEl.append(item);
+  }
+}
+
+function renderActiveBatchPlan(plan) {
+  activeBatchPlan = plan;
+  const summaryEl = $('bp-summary');
+  const tableWrap = $('bp-table-wrap');
+  const tbody = $('bp-shots-body');
+  if (!plan) {
+    summaryEl.replaceChildren();
+    summaryEl.hidden = true;
+    tbody.replaceChildren();
+    tableWrap.hidden = true;
+    return;
+  }
+  summaryEl.replaceChildren(
+    makeMetricCard('Shots', String(plan.shot_count)),
+    makeMetricCard('Words', String(plan.total_words)),
+    makeMetricCard('Total Dur', `${Number(plan.total_duration_s).toFixed(2)} s`),
+    makeMetricCard('Est Frames', `${plan.total_frames} @ ${plan.fps} fps`),
+  );
+  summaryEl.hidden = false;
+
+  tbody.replaceChildren();
+  for (const shot of plan.shots || []) {
+    const tr = document.createElement('tr');
+    const cIdx = document.createElement('td');
+    cIdx.textContent = String(shot.index);
+    const cTime = document.createElement('td');
+    cTime.textContent = `${Number(shot.start_s).toFixed(1)}–${Number(shot.end_s).toFixed(1)}s`;
+    const cEmo = document.createElement('td');
+    cEmo.textContent = shot.emotion;
+    const cFrame = document.createElement('td');
+    const shift = shot.bbox_shift >= 0 ? `+${shot.bbox_shift}` : String(shot.bbox_shift);
+    cFrame.textContent = `${shot.framing} (${shift})`;
+    const cDur = document.createElement('td');
+    cDur.textContent = `${Number(shot.estimated_duration_s).toFixed(2)}s`;
+    const cLine = document.createElement('td');
+    cLine.className = 'shot-line';
+    cLine.textContent = shot.speaker ? `${shot.speaker}: ${shot.text}` : shot.text;
+    tr.append(cIdx, cTime, cEmo, cFrame, cDur, cLine);
+    tbody.append(tr);
+  }
+  tableWrap.hidden = !(plan.shots && plan.shots.length);
+}
+
+function renderBatchPlanList() {
+  const pill = $('bp-count-pill');
+  const box = $('bp-saved-list');
+  if (pill) {
+    pill.textContent = `${batchPlans.length} saved plan${batchPlans.length === 1 ? '' : 's'}`;
+  }
+  if (!box) return;
+  box.replaceChildren();
+  if (!batchPlans.length) {
+    const empty = document.createElement('div');
+    empty.className = 'muted-empty';
+    empty.textContent = 'No batch plans saved yet.';
+    box.append(empty);
+    return;
+  }
+  for (const p of batchPlans) {
+    const row = document.createElement('div');
+    row.className = 'item item-static' + (activeBatchPlan?.id === p.id ? ' selected' : '');
+    const info = document.createElement('div');
+    info.className = 'stack min-w-0';
+    const title = document.createElement('strong');
+    title.textContent = p.name;
+    const meta = document.createElement('span');
+    meta.className = 'engine-meta num';
+    meta.textContent = `${p.shot_count} shots · ${p.total_words} words · ${Number(p.total_duration_s).toFixed(1)}s · ${p.wpm} WPM`;
+    info.append(title, meta);
+
+    const actions = document.createElement('div');
+    actions.className = 'row';
+    const loadBtn = document.createElement('button');
+    loadBtn.type = 'button';
+    loadBtn.className = 'btn btn-sm';
+    loadBtn.textContent = 'Inspect';
+    loadBtn.addEventListener('click', async () => {
+      try {
+        const res = await api('batch_plan', { action: 'get', plan_id: p.id });
+        renderActiveBatchPlan(res.plan);
+        renderBatchPlanList();
+      } catch (error) {
+        banner(error.message, true);
+      }
+    });
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'btn btn-sm btn-danger';
+    delBtn.textContent = 'Delete';
+    delBtn.addEventListener('click', async () => {
+      try {
+        await api('batch_plan', { action: 'delete', plan_id: p.id });
+        if (activeBatchPlan?.id === p.id) renderActiveBatchPlan(null);
+        banner(`Deleted batch plan "${p.name}".`);
+        await refresh();
+      } catch (error) {
+        banner(error.message, true);
+      }
+    });
+    actions.append(loadBtn, delBtn);
+    row.append(info, actions);
+    box.append(row);
+  }
 }
 
 function renderEngines() {
@@ -303,7 +496,7 @@ function renderSessions() {
   box.replaceChildren();
   if (!sessions.length) {
     const d = document.createElement('div');
-    d.style.color = 'var(--muted)';
+    d.className = 'muted-empty';
     d.textContent = 'No sessions yet. Fill the editor and click Save Session.';
     box.appendChild(d);
     return;
@@ -340,14 +533,14 @@ function renderRenders() {
   box.replaceChildren();
   if (!renders.length) {
     const d = document.createElement('div');
-    d.style.color = 'var(--muted)';
+    d.className = 'muted-empty';
     d.textContent = 'No renders yet.';
     box.appendChild(d);
     return;
   }
   for (const r of renders) {
     const row = document.createElement('div');
-    row.className = 'item';
+    row.className = 'item item-static';
     row.textContent = `${r.id} · ${r.status} · ${r.relative_path || ''}`;
     box.appendChild(row);
   }
@@ -417,12 +610,110 @@ $('btn-conflict-reload')?.addEventListener('click', () => reloadSelectedSession(
 $('btn-conflict-dismiss')?.addEventListener('click', () => clearConflictBanner());
 
 $('btn-refresh').addEventListener('click', () => refresh().catch((e) => banner(e.message, true)));
+$('btn-prep')?.addEventListener('click', () => {
+  $('studio-prep-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+});
 $('btn-engines').addEventListener('click', () => {
   $('engines-panel').scrollIntoView({ behavior: 'smooth', block: 'start' });
 });
 $('btn-engines-refresh').addEventListener('click', () => refreshInstallStatusOnly());
 $('btn-runtime').addEventListener('click', () => { $('drawer-rt').hidden = false; });
 $('close-rt').addEventListener('click', () => { $('drawer-rt').hidden = true; });
+
+$('ai-source')?.addEventListener('change', syncAudioSourceField);
+syncAudioSourceField();
+
+$('btn-audio-inspect')?.addEventListener('click', async () => {
+  const mode = $('ai-source').value;
+  const threshold = Number($('ai-threshold').value);
+  const fps = Math.max(1, Math.min(60, Number($('s-fps').value) || 25));
+  const payload = {
+    silence_threshold_dbfs: Number.isFinite(threshold) ? threshold : -45,
+    fps,
+  };
+  if (mode === 'session') {
+    if (!selected?.id) {
+      banner('Select or save a session with speech audio first, or switch Audio Source.', true);
+      return;
+    }
+    payload.session_id = selected.id;
+  } else if (mode === 'ref') {
+    payload.audio_ref = $('ai-target').value.trim();
+  } else {
+    payload.relative_path = $('ai-target').value.trim();
+  }
+  try {
+    const res = await api('audio_inspect', payload);
+    renderAudioInspection(res);
+    banner(`Audio pre-check (${res.verdict}): ${res.summary}`);
+  } catch (error) {
+    banner(error.message, true);
+  }
+});
+
+$('btn-bp-copy-script')?.addEventListener('click', () => {
+  const scriptVal = $('s-script').value;
+  if (!scriptVal.trim()) {
+    banner('Session script is currently empty.', true);
+    return;
+  }
+  $('bp-script').value = scriptVal;
+  if (!$('bp-name').value.trim() && $('s-name').value.trim()) {
+    $('bp-name').value = `${$('s-name').value.trim()} Batch`;
+  }
+  $('bp-fps').value = $('s-fps').value || '25';
+  banner('Copied active session script into Batch Planner.');
+});
+
+$('btn-bp-create')?.addEventListener('click', async () => {
+  const script = $('bp-script').value;
+  const wpm = Number($('bp-wpm').value) || 150;
+  const fps = Number($('bp-fps').value) || 25;
+  const pause = Number($('bp-pause').value);
+  const payload = {
+    action: 'create',
+    name: $('bp-name').value.trim(),
+    script,
+    wpm,
+    fps,
+    default_framing: $('bp-framing').value,
+    pause_between_shots_s: Number.isFinite(pause) ? pause : 0.4,
+    sync_to_session: $('bp-sync').checked,
+  };
+  if (payload.sync_to_session && !selected?.id) {
+    banner('Select or save a session before syncing a batch plan.', true);
+    return;
+  }
+  const previousScript = $('s-script').value;
+  const previousFps = $('s-fps').value;
+  if (selected?.id) {
+    payload.session_id = selected.id;
+    payload.expected_revision = selected.revision;
+  }
+  try {
+    const res = await api('batch_plan', payload);
+    renderActiveBatchPlan(res.plan);
+    if (payload.sync_to_session && selected?.id === payload.session_id &&
+        selected.revision === payload.expected_revision && res.session_revision !== undefined) {
+      selected = { ...selected, script, fps, revision: res.session_revision };
+      if ($('s-script').value === previousScript) $('s-script').value = script;
+      if ($('s-fps').value === previousFps) $('s-fps').value = String(fps);
+    }
+    banner(`Saved batch plan "${res.plan.name}" (${res.plan.shot_count} shots · ${Number(res.plan.total_duration_s).toFixed(2)}s).`);
+    await refresh();
+  } catch (error) {
+    if (error.code === 'talk.revision_conflict') {
+      const curRev = error.details?.current_revision;
+      showConflictBanner(
+        `Batch sync conflict: session changed on disk${curRev !== undefined ? ` (server rev ${curRev})` : ''}. Reload latest before syncing.`,
+        selected?.id || null,
+        curRev ?? null,
+      );
+    }
+    banner(error.message, true);
+  }
+});
+
 $('btn-new').addEventListener('click', () => {
   selected = null;
   $('s-name').value = '';

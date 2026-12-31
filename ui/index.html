@@ -3,44 +3,24 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
   <title>Rocko Talking Studio</title>
   <link rel="stylesheet" href="shell.css">
-  <style>
-    .grid { display: grid; grid-template-columns: 300px 1fr; gap: var(--gap); padding: var(--pad); flex: 1 1 auto; overflow: auto; }
-    body[data-mode="compact"] .grid, body[data-mode="short"] .grid { grid-template-columns: 1fr; }
-    .stack { display: flex; flex-direction: column; gap: 10px; }
-    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
-    .pill[data-tone="ok"] { border-color: #22c55e; color: #22c55e; }
-    .pill[data-tone="busy"] { border-color: var(--accent); color: var(--accent); }
-    .pill[data-tone="danger"] { border-color: var(--danger); color: var(--danger); }
-    .item { border: 1px solid var(--border); border-radius: var(--radius); padding: 8px; display: flex; justify-content: space-between; align-items: center; cursor: pointer; }
-    [hidden] { display: none !important; }
-    #motion-fields { border: 1px solid var(--border); border-radius: var(--radius); min-width: 0; }
-    .item.selected { border-color: var(--accent); }
-    .engines-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap); }
-    body[data-mode="compact"] .engines-grid, body[data-mode="short"] .engines-grid { grid-template-columns: 1fr; }
-    .engine-card { border: 1px solid var(--border); border-radius: var(--radius); padding: var(--pad); background: var(--bg); display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-    .engine-meta { font-size: 12px; color: var(--muted); word-break: break-word; }
-    .engine-check { display: flex; align-items: flex-start; gap: 8px; font-size: 12px; color: var(--text); cursor: pointer; }
-    .engine-check input { margin-top: 2px; flex: 0 0 auto; }
-    .btn-danger { border-color: var(--danger); color: var(--danger); }
-    .btn-danger:hover:not(:disabled) { border-color: var(--danger); background: rgba(248, 113, 113, 0.12); }
-    .log-view { margin: 0; padding: 8px; min-height: 84px; max-height: 170px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); color: var(--muted); font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-word; }
-  </style>
 </head>
 <body>
   <div class="app">
     <div id="shell-status" class="notice" hidden></div>
     <header class="bar">
       <strong>Rocko Talking Studio</strong>
+      <span class="pill">v0.3.3</span>
       <span id="rt-pill" class="pill">Checking runtimes…</span>
       <button id="btn-refresh" class="btn" type="button">Refresh</button>
+      <button id="btn-prep" class="btn" type="button">Audio &amp; Batch</button>
       <button id="btn-engines" class="btn" type="button">Talking Engines</button>
       <button id="btn-runtime" class="btn" type="button">Runtime Setup</button>
     </header>
     <div id="banner" class="notice" hidden></div>
-    <div id="conflict-banner" class="notice row" data-tone="danger" style="justify-content:space-between" hidden>
+    <div id="conflict-banner" class="notice row row-between" data-tone="danger" hidden>
       <span id="conflict-text"></span>
       <div class="row">
         <button id="btn-conflict-reload" class="btn btn-primary" type="button">Reload Latest</button>
@@ -50,17 +30,17 @@
 
     <main class="grid">
       <section class="panel stack">
-        <div class="row" style="justify-content:space-between">
+        <div class="row row-between">
           <strong>Sessions</strong>
           <button id="btn-new" class="btn" type="button">+ New</button>
         </div>
         <div id="session-list" class="stack"></div>
-        <hr style="border:0;border-top:1px solid var(--border);width:100%">
+        <hr class="divider">
         <strong>Renders (VME Ready)</strong>
         <div id="render-list" class="stack"></div>
       </section>
 
-      <div class="stack" style="min-width:0">
+      <div class="stack min-w-0">
         <section class="panel stack">
           <strong>Portrait Session Editor</strong>
           <label class="field">Animation Engine
@@ -79,8 +59,8 @@
             <textarea id="s-script" class="field" rows="4" placeholder="Write or paste spoken lines here…"></textarea>
           </label>
           <div id="lipsync-fields" class="row">
-            <label class="field grow">BBox Shift (-50..50) <input id="s-bbox" class="field" type="number" min="-50" max="50" value="0"></label>
-            <label class="field grow">FPS (1..60) <input id="s-fps" class="field" type="number" min="1" max="60" value="25"></label>
+            <label class="field grow">BBox Shift (-50..50) <input id="s-bbox" class="field num" type="number" min="-50" max="50" value="0"></label>
+            <label class="field grow">FPS (1..60) <input id="s-fps" class="field num" type="number" min="1" max="60" value="25"></label>
           </div>
           <fieldset id="motion-fields" class="stack" hidden>
             <legend>LivePortrait Motion</legend>
@@ -98,7 +78,7 @@
                 </select>
               </label>
               <label class="field grow">Motion Strength
-                <input id="s-strength" class="field" type="number" min="0" max="2" step="any" value="1">
+                <input id="s-strength" class="field num" type="number" min="0" max="2" step="any" value="1">
               </label>
             </div>
             <div class="row">
@@ -115,8 +95,111 @@
           <div id="issues" class="stack" aria-live="polite"></div>
         </section>
 
+        <section id="studio-prep-panel" class="panel stack" aria-labelledby="prep-heading">
+          <div class="row row-between">
+            <strong id="prep-heading">Audio Pre-Check &amp; Script Batch Planner</strong>
+            <span class="pill">Pure Stdlib · Offline</span>
+          </div>
+          <div class="prep-grid">
+            <article class="prep-card">
+              <div class="row row-between">
+                <strong>WAV Audio Pre-Check</strong>
+                <span id="ai-verdict" class="pill">Idle</span>
+              </div>
+              <div class="engine-meta">
+                Inspect PCM WAV narration takes for duration, sample rate, channels, bit depth, peak/RMS dBFS, silence margins, clipping, and lip-sync readiness.
+              </div>
+              <div class="row">
+                <label class="field grow">Audio Source
+                  <select id="ai-source" class="field">
+                    <option value="session">Selected Session Audio</option>
+                    <option value="ref">Inbox CAS Ref (sha256:…)</option>
+                    <option value="workspace">Workspace Relative WAV Path</option>
+                  </select>
+                </label>
+                <label class="field">Silence Gate (dBFS)
+                  <input id="ai-threshold" class="field num" type="number" min="-80" max="-10" step="1" value="-45">
+                </label>
+              </div>
+              <label id="ai-target-wrap" class="field" hidden>Target Ref or Relative Path
+                <input id="ai-target" class="field" maxlength="240" placeholder="takes/intro.wav or sha256:...">
+              </label>
+              <div class="row">
+                <button id="btn-audio-inspect" class="btn btn-primary" type="button">Inspect WAV Take</button>
+              </div>
+              <div id="ai-summary" class="engine-meta" aria-live="polite">Select a session or WAV source and run pre-check.</div>
+              <div id="ai-metrics" class="metric-grid" hidden></div>
+              <div id="ai-issues" class="stack" aria-live="polite"></div>
+            </article>
+
+            <article class="prep-card">
+              <div class="row row-between">
+                <strong>Script Batch Planner</strong>
+                <span id="bp-count-pill" class="pill">0 saved plans</span>
+              </div>
+              <div class="engine-meta">
+                Parse multi-line scripts into ordered talking-head shots with WPM durations, emotion tags (<code>[happy]</code>, <code>[serious]</code>), and framing presets (<code>[closeup]</code>, <code>[medium_closeup]</code>).
+              </div>
+              <div class="row">
+                <label class="field grow">Plan Name
+                  <input id="bp-name" class="field" maxlength="120" placeholder="e.g. Launch Intro Cutdown">
+                </label>
+                <label class="field">WPM
+                  <input id="bp-wpm" class="field num" type="number" min="80" max="260" value="150">
+                </label>
+                <label class="field">FPS
+                  <input id="bp-fps" class="field num" type="number" min="1" max="60" value="25">
+                </label>
+              </div>
+              <div class="row">
+                <label class="field grow">Default Framing Preset
+                  <select id="bp-framing" class="field">
+                    <option value="extreme_closeup">Extreme Close-Up (+6 bbox)</option>
+                    <option value="closeup">Close-Up (+4 bbox)</option>
+                    <option value="medium_closeup" selected>Medium Close-Up (0 bbox)</option>
+                    <option value="medium">Medium Shot (-4 bbox)</option>
+                    <option value="wide_bust">Wide Bust (-8 bbox)</option>
+                  </select>
+                </label>
+                <label class="field">Gap (s)
+                  <input id="bp-pause" class="field num" type="number" min="0" max="5" step="0.1" value="0.4">
+                </label>
+              </div>
+              <label class="field">Multi-Line Script (one shot per line)
+                <textarea id="bp-script" class="field" rows="4" placeholder="[warm] [medium_closeup] Welcome to Agent Rocko!&#10;[serious] [closeup] Every render stays local off C:."></textarea>
+              </label>
+              <label class="engine-check">
+                <input id="bp-sync" type="checkbox">
+                <span>Sync parsed script &amp; FPS back to selected session (revision-checked)</span>
+              </label>
+              <div class="row">
+                <button id="btn-bp-create" class="btn btn-primary" type="button">Generate &amp; Save Plan</button>
+                <button id="btn-bp-copy-script" class="btn" type="button">Use Session Script</button>
+              </div>
+              <div id="bp-summary" class="metric-grid" hidden></div>
+              <div id="bp-table-wrap" class="table-wrap" hidden>
+                <table class="shot-table">
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>Time</th>
+                      <th>Emotion</th>
+                      <th>Framing</th>
+                      <th>Dur</th>
+                      <th>Line</th>
+                    </tr>
+                  </thead>
+                  <tbody id="bp-shots-body"></tbody>
+                </table>
+              </div>
+              <div class="engine-meta">Saved Batch Plans</div>
+              <div id="bp-saved-list" class="stack"></div>
+            </article>
+          </div>
+        </section>
+
         <section id="engines-panel" class="panel stack" aria-labelledby="engines-heading">
-          <div class="row" style="justify-content:space-between">
+          <div class="row row-between">
             <strong id="engines-heading">Talking Engines (1-Click Install)</strong>
             <button id="btn-engines-refresh" class="btn" type="button">Check Install Status</button>
           </div>
@@ -125,7 +208,7 @@
           </div>
           <div class="engines-grid">
             <article class="engine-card" data-backend="musetalk">
-              <div class="row" style="justify-content:space-between">
+              <div class="row row-between">
                 <strong>MuseTalk (Lip-Sync)</strong>
                 <div class="row">
                   <span id="state-musetalk" class="pill">Checking…</span>
@@ -152,7 +235,7 @@
             </article>
 
             <article class="engine-card" data-backend="liveportrait">
-              <div class="row" style="justify-content:space-between">
+              <div class="row row-between">
                 <strong>LivePortrait (Expression)</strong>
                 <div class="row">
                   <span id="state-liveportrait" class="pill">Checking…</span>
@@ -183,7 +266,7 @@
     </main>
 
     <aside id="drawer-rt" class="drawer" hidden>
-      <div class="row" style="justify-content:space-between">
+      <div class="row row-between">
         <strong>Optional GPU Runtimes</strong>
         <button id="close-rt" class="btn" type="button">Close</button>
       </div>

@@ -10,6 +10,10 @@ DDL = (
     "CREATE TABLE IF NOT EXISTS talk_renders(id TEXT PRIMARY KEY,session_id TEXT NOT NULL,status TEXT NOT NULL,"
     "relative_path TEXT NOT NULL DEFAULT '',sha256 TEXT NOT NULL DEFAULT '',bytes INTEGER NOT NULL DEFAULT 0,"
     "created_at INTEGER NOT NULL,pid INTEGER NOT NULL DEFAULT 0)",
+    "CREATE TABLE IF NOT EXISTS talk_batch_plans(id TEXT PRIMARY KEY,session_id TEXT NOT NULL DEFAULT '',"
+    "name TEXT NOT NULL,wpm INTEGER NOT NULL,fps INTEGER NOT NULL,default_framing TEXT NOT NULL,"
+    "shot_count INTEGER NOT NULL,total_words INTEGER NOT NULL,total_duration_s REAL NOT NULL,"
+    "plan_json TEXT NOT NULL,created_ns INTEGER NOT NULL,updated_ns INTEGER NOT NULL)",
 )
 FIELDS = ("name", "avatar_ref", "audio_ref", "script", "bbox_shift", "fps")
 COLS = "id,name,status,revision,avatar_ref,audio_ref,script,bbox_shift,fps"
@@ -200,3 +204,111 @@ def has_active_renders(c):
     if not has_tables(c) or not c.execute("SELECT 1 FROM sqlite_master WHERE name='talk_renders'").fetchone():
         return False
     return c.execute("SELECT 1 FROM talk_renders WHERE status='running' LIMIT 1").fetchone() is not None
+
+
+def _has_batch_table(c):
+    return c.execute("SELECT 1 FROM sqlite_master WHERE name='talk_batch_plans'").fetchone() is not None
+
+
+def save_batch_plan(c, plan_data, *, name, session_id="", expected_revision=None, sync_script=None):
+    now = time.time_ns()
+    pid = uuid.uuid4().hex[:16]
+    session_rev = None
+    with tx(c):
+        for s in DDL:
+            c.execute(s)
+        if session_id:
+            r = c.execute("SELECT revision FROM talk_sessions WHERE id=?", (session_id,)).fetchone()
+            if r is None:
+                raise Fail("talk.not_found", "session not found")
+            if expected_revision is not None and expected_revision != r["revision"]:
+                raise Fail(
+                    "talk.revision_conflict",
+                    "session changed since it was loaded",
+                    current_revision=r["revision"],
+                )
+            session_rev = r["revision"]
+            if sync_script is not None:
+                if len(sync_script) > 5000:
+                    raise Fail("talk.invalid_argument", "Session sync supports scripts up to 5000 characters")
+                session_rev = r["revision"] + 1
+                c.execute(
+                    "UPDATE talk_sessions SET script=?,fps=?,revision=?,updated_ns=? WHERE id=?",
+                    (sync_script, int(plan_data["fps"]), session_rev, now, session_id),
+                )
+        created_at = int(now // 1_000_000_000)
+        stored = {
+            "id": pid,
+            "session_id": session_id,
+            "name": name,
+            "created_at": created_at,
+            **plan_data,
+        }
+        c.execute(
+            "INSERT INTO talk_batch_plans(id,session_id,name,wpm,fps,default_framing,"
+            "shot_count,total_words,total_duration_s,plan_json,created_ns,updated_ns) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                pid,
+                session_id,
+                name,
+                int(plan_data["wpm"]),
+                int(plan_data["fps"]),
+                str(plan_data["default_framing"]),
+                int(plan_data["shot_count"]),
+                int(plan_data["total_words"]),
+                float(plan_data["total_duration_s"]),
+                json.dumps(stored, separators=(",", ":")),
+                now,
+                now,
+            ),
+        )
+        bump(c, "batch_plan")
+    return stored, session_rev
+
+
+def list_batch_plans(c, offset=0, session_id=""):
+    if not _has_batch_table(c):
+        return []
+    limit = max(0, 200 - offset)
+    if session_id:
+        rows = c.execute(
+            "SELECT id,session_id,name,wpm,fps,default_framing,shot_count,total_words,total_duration_s,created_ns "
+            "FROM talk_batch_plans WHERE session_id=? ORDER BY updated_ns DESC, id LIMIT ? OFFSET ?",
+            (session_id, limit, offset),
+        )
+    else:
+        rows = c.execute(
+            "SELECT id,session_id,name,wpm,fps,default_framing,shot_count,total_words,total_duration_s,created_ns "
+            "FROM talk_batch_plans ORDER BY updated_ns DESC, id LIMIT ? OFFSET ?",
+            (limit, offset),
+        )
+    out = []
+    for r in rows:
+        item = dict(r)
+        item["created_at"] = int(item.pop("created_ns") // 1_000_000_000)
+        out.append(item)
+    return out
+
+
+def get_batch_plan(c, plan_id):
+    if not _has_batch_table(c):
+        raise Fail("talk.not_found", "batch plan not found")
+    r = c.execute("SELECT plan_json FROM talk_batch_plans WHERE id=?", (plan_id,)).fetchone()
+    if r is None:
+        raise Fail("talk.not_found", "batch plan not found")
+    try:
+        return json.loads(r["plan_json"])
+    except ValueError:
+        raise Fail("talk.internal", "stored batch plan JSON is corrupted")
+
+
+def delete_batch_plan(c, plan_id):
+    if not _has_batch_table(c):
+        return False
+    with tx(c):
+        cur = c.execute("DELETE FROM talk_batch_plans WHERE id=?", (plan_id,))
+        deleted = cur.rowcount > 0
+        if deleted:
+            bump(c, "batch_plan_delete")
+    return deleted
