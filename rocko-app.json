@@ -2,7 +2,7 @@
   "schema_version": 1,
   "app_id": "rocko-talking-studio",
   "name": "Rocko Talking Studio",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "description": "Talking-head lip-sync, WAV audio pre-check, script-to-shot batch planning, and expressive portrait animation with 1-click isolated MuseTalk and LivePortrait installers.",
   "tier": 2,
   "uses_rocko_components": [],

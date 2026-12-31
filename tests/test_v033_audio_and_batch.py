@@ -1,4 +1,4 @@
-"""Unit tests for Rocko Talking Studio v0.3.3 audio_inspect, batch_plan, strict CSP, and manifest contracts."""
+"""Unit tests for Rocko Talking Studio v0.3.4 audio_inspect, batch_plan, strict CSP, and manifest contracts."""
 from __future__ import annotations
 
 import json
@@ -443,21 +443,88 @@ $('bp-fps').value = '30';
         self.assertFalse(err["ok"])
         self.assertEqual(err["error"]["code"], "talk.invalid_argument")
 
+    def test_wave10_batch_plan_preserves_full_untruncated_text_and_strict_speaker_prefixes(self) -> None:
+        # Opus R3-#2: long spoken lines > 220 chars must NEVER be silently chopped at 220 chars!
+        long_line = (
+            "Remember: always save your work before exporting a lip-sync render so every phoneme frame "
+            "aligns cleanly across MuseTalk and LivePortrait pipelines, and keep every intermediate "
+            "cache, model checkpoint, and rendered MP4 strictly on your portable off-C: drive for "
+            "deterministic recovery across restarts and future updates."
+        )
+        self.assertGreater(len(long_line), 300)
+        res_long = call(self.env, "batch_plan", {"action": "create", "script": long_line})
+        self.assertTrue(res_long["ok"], res_long)
+        shot0 = res_long["plan"]["shots"][0]
+        # Both untruncated AND "Remember:" is NOT stripped as a speaker label!
+        self.assertEqual(shot0["speaker"], "")
+        self.assertEqual(shot0["text"], long_line)
+
+        # Persisted plan retrieved via get also retains full untruncated text
+        fetched = call(self.env, "batch_plan", {"action": "get", "plan_id": res_long["plan_id"]})
+        self.assertTrue(fetched["ok"], fetched)
+        self.assertEqual(fetched["plan"]["shots"][0]["text"], long_line)
+
+        # Opus R3-#10: speaker prefix rules — ALL-CAPS, parenthetical tag, or repeated speaker only
+        script = "\n".join([
+            "Remember: always save your work.",
+            "Note: keep every cache off C:.",
+            "HOST: Welcome to the Wave 10 release showcase!",
+            "Jane (warm, closeup): Thanks for joining us today.",
+            "Alex: First line from a repeated speaker.",
+            "Alex: Second line confirms Alex is a speaker label.",
+        ])
+        res = call(self.env, "batch_plan", {"action": "create", "script": script})
+        self.assertTrue(res["ok"], res)
+        shots = res["plan"]["shots"]
+        self.assertEqual(len(shots), 6)
+
+        self.assertEqual(shots[0]["speaker"], "")
+        self.assertEqual(shots[0]["text"], "Remember: always save your work.")
+        self.assertEqual(shots[1]["speaker"], "")
+        self.assertEqual(shots[1]["text"], "Note: keep every cache off C:.")
+        self.assertEqual(shots[2]["speaker"], "HOST")
+        self.assertEqual(shots[2]["text"], "Welcome to the Wave 10 release showcase!")
+        self.assertEqual(shots[3]["speaker"], "Jane")
+        self.assertEqual(shots[3]["emotion"], "warm")
+        self.assertEqual(shots[3]["framing"], "closeup")
+        self.assertEqual(shots[3]["text"], "Thanks for joining us today.")
+        self.assertEqual(shots[4]["speaker"], "Alex")
+        self.assertEqual(shots[4]["text"], "First line from a repeated speaker.")
+        self.assertEqual(shots[5]["speaker"], "Alex")
+        self.assertEqual(shots[5]["text"], "Second line confirms Alex is a speaker label.")
+
     # ------------------------------------------------------------------
     # Contract, Secret Scan, Strict CSP, JS syntax & SKILL.md checks
     # ------------------------------------------------------------------
     def test_manifest_contracts_secrets_and_new_tool_schemas(self) -> None:
-        from agent_rocko.rocko_apps_contracts import (
-            collect_distributable_files,
-            load_manifest_file,
-            scan_distributable_files_for_secrets,
-            validate_tool_arguments,
-        )
-
         manifest_path = APP_ROOT / "rocko-app.json"
         self.assertLess(manifest_path.stat().st_size, 65_536)
+        raw_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(raw_manifest["app_id"], "rocko-talking-studio")
+        self.assertEqual(raw_manifest["version"], "0.3.4")
+        self.assertEqual(len(raw_manifest["tools"]), 13)
+        self.assertIn("workspace.read", raw_manifest["permissions"])
+
+        try:
+            from agent_rocko.rocko_apps_contracts import (
+                collect_distributable_files,
+                load_manifest_file,
+                scan_distributable_files_for_secrets,
+                validate_tool_arguments,
+            )
+        except ImportError:
+            tools_by_name = {t["name"]: t for t in raw_manifest["tools"]}
+            self.assertIn("audio_inspect", tools_by_name)
+            self.assertIn("batch_plan", tools_by_name)
+            self.assertEqual(tools_by_name["audio_inspect"]["permissions"], ["data.read", "workspace.read"])
+            self.assertEqual(tools_by_name["batch_plan"]["permissions"], ["data.read", "data.write"])
+            secret_re = re.compile(r"(?:ghp_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|BEGIN (?:RSA |EC )?PRIVATE KEY)")
+            for rel in ("rocko-app.json", "ui/index.html", "ui/app.js", "src/main.py", "src/studio_tools.py"):
+                self.assertIsNone(secret_re.search((APP_ROOT / rel).read_text(encoding="utf-8")), rel)
+            return
+
         m = load_manifest_file(manifest_path, expected_app_id="rocko-talking-studio")
-        self.assertEqual(m.version, "0.3.3")
+        self.assertEqual(m.version, "0.3.4")
         self.assertEqual(len(m.tools), 13)
         self.assertIn("workspace.read", m.permissions)
 

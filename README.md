@@ -19,12 +19,18 @@
     <a href="https://agentrocko.com/"><strong>Website</strong></a> ·
     <a href="https://agentrocko.com/manual/"><strong>User Manual</strong></a> ·
     <a href="https://github.com/aivrar/rocko-talking-studio/wiki"><strong>App Wiki</strong></a> ·
-    <a href="https://github.com/aivrar/rocko-talking-studio/releases"><strong>Releases (<code>v0.3.3</code>)</strong></a> ·
+    <a href="https://github.com/aivrar/rocko-talking-studio/releases"><strong>Releases (<code>v0.3.4</code>)</strong></a> ·
     <a href="https://agentrocko.com/projects/#rocko-apps"><strong>All 22 Rocko Apps</strong></a>
   </p>
 </div>
 
 ---
+
+## What's New in `v0.3.4` (Wave 10 Batch Plan Hardening & CI)
+
+- **Full Untruncated Shot Script Storage (`batch_plan`):** Preserves full `spoken_text` in each shot's `"text"` field without silently chopping at 220 characters (envelope trimming applies only if the full response exceeds the 35 KiB host budget).
+- **Accurate Speaker Label Detection:** Only strips `Prefix:` as a speaker label when ALL-CAPS (`HOST:`), paired with a parenthetical director tag (`Jane (warm):`), or repeated across multiple lines — preserving natural prose such as `"Remember: always save your work."` in full.
+- **Automated GitHub CI:** Added Linux Python 3.13 & 3.14 `pytest` CI workflow.
 
 ## What's New in `v0.3.3` (WAV Audio Pre-Check & Script Batch Planner)
 
@@ -40,7 +46,7 @@
 
 ## What It Does
 
-**Rocko Talking Studio** (`v0.3.3`) brings local lip-synced talking-head and expressive portrait video rendering into [**Agent Rocko**](https://github.com/aivrar/AgentRocko) by wrapping [`TMElyralab/MuseTalk`](https://github.com/TMElyralab/MuseTalk) and [`KlingAIResearch/LivePortrait`](https://github.com/KlingAIResearch/LivePortrait):
+**Rocko Talking Studio** (`v0.3.4`) brings local lip-synced talking-head and expressive portrait video rendering into [**Agent Rocko**](https://github.com/aivrar/AgentRocko) by wrapping [`TMElyralab/MuseTalk`](https://github.com/TMElyralab/MuseTalk) and [`KlingAIResearch/LivePortrait`](https://github.com/KlingAIResearch/LivePortrait):
 
 - **Avatar + Speech to Lip-Sync Video:** Combine any portrait image or avatar clip with local TTS or recorded audio to render realistic lip-synced MP4 videos.
 - **Portrait Expression & Combined Pipeline:** Drive facial expressions, eye gaze, blinks, and head pose with LivePortrait, optionally piping the animated clip straight into MuseTalk lip-sync.
@@ -77,7 +83,7 @@ This app is built for [**Agent Rocko**](https://github.com/aivrar/AgentRocko) �
 | [**Rocko Code IDE**](https://github.com/aivrar/rocko-code-ide) | `v0.1.2` | VS Code-inspired co-driven codebase workbench — live diffs, SHA-256 locking, local Git, diagnostics, bounded runner & Stage 2 OpenVSCode status | [Wiki](https://github.com/aivrar/rocko-code-ide/wiki) · [Releases](https://github.com/aivrar/rocko-code-ide/releases) |
 | [**Rocko LoRA Studio**](https://github.com/aivrar/rocko-lora-studio) | `v0.2.1` | FLUX.2, Wan 2.2, Qwen-Image, LTX-Video, HunyuanVideo, Z-Image Turbo, Flux, Wan 2.1 & SDXL LoRA training studio wrapping `ostris/ai-toolkit` | [Wiki](https://github.com/aivrar/rocko-lora-studio/wiki) · [Releases](https://github.com/aivrar/rocko-lora-studio/releases) |
 | [**Rocko Model Arena**](https://github.com/aivrar/rocko-model-arena) | `v0.1.0` | Zero-dependency blind side-by-side AI evaluation lab — shuffled cards, unique-word diff highlights, local Elo leaderboard (base 1500, K=32) & Markdown/JSON scorecards | [Wiki](https://github.com/aivrar/rocko-model-arena/wiki) · [Releases](https://github.com/aivrar/rocko-model-arena/releases) |
-| **Rocko Talking Studio** *(this app)* | `v0.3.3` | Audio-driven lip-sync, WAV audio pre-check, script batch planning & portrait expression studio — 1-click isolated `MuseTalk` & `LivePortrait` runtime installers, TTS integration & VME handoff | [Wiki](https://github.com/aivrar/rocko-talking-studio/wiki) · [Releases](https://github.com/aivrar/rocko-talking-studio/releases) |
+| **Rocko Talking Studio** *(this app)* | `v0.3.4` | Audio-driven lip-sync, WAV audio pre-check, script batch planning & portrait expression studio — 1-click isolated `MuseTalk` & `LivePortrait` runtime installers, TTS integration & VME handoff | [Wiki](https://github.com/aivrar/rocko-talking-studio/wiki) · [Releases](https://github.com/aivrar/rocko-talking-studio/releases) |
 | [**Rocko Torrent**](https://github.com/aivrar/rocko-torrent) | `v0.1.4` | BitTorrent & open-weight AI model downloader — PirateFace, NostrFace, AcademicTorrents, Internet Archive, Torznab, magnets, optional seeding & static GGUF safety scanning | [Wiki](https://github.com/aivrar/rocko-torrent/wiki) · [Releases](https://github.com/aivrar/rocko-torrent/releases) |
 | [**Rocko Train Studio**](https://github.com/aivrar/rocko-train-studio) | `v0.2.3` | Full-spectrum local model & adapter trainer (LLM QLoRA, VLM, `FLUX.2`, `Wan 2.2`, `LTX-Video`, `Kokoro-82M`, `ACE-Step 1.5`, `Whisper`, embeddings & `AnyFlow`) + static GGUF safety checks | [Wiki](https://github.com/aivrar/rocko-train-studio/wiki) · [Releases](https://github.com/aivrar/rocko-train-studio/releases) |
 

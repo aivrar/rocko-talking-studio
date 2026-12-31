@@ -131,6 +131,27 @@ _SPEAKER_RE = re.compile(r"^([A-Za-z][A-Za-z0-9 _.-]{0,31}?)(?:\s*\(([^)]{1,60})
 _WORD_RE = re.compile(r"[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*")
 
 
+def _is_all_caps_speaker(name: str) -> bool:
+    return any(ch.isalpha() for ch in name) and name == name.upper()
+
+
+def _normalize_speaker_key(name: str) -> str:
+    return re.sub(r"\s+", " ", name.strip()).lower()
+
+
+def _strip_leading_bracket_tags(line: str, limit: int = 4) -> tuple[str, str | None, str | None]:
+    emotion: str | None = None
+    framing: str | None = None
+    cur = line
+    for _ in range(limit):
+        m = _BRACKET_TAG_RE.match(cur)
+        if not m:
+            break
+        emotion, framing = _apply_tag_tokens(m.group(1), emotion, framing)
+        cur = cur[m.end() :].strip()
+    return cur, emotion, framing
+
+
 def _is_link(path: Path) -> bool:
     return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
 
@@ -498,33 +519,45 @@ def parse_script_to_shots(
     if len(raw_lines) > MAX_BATCH_SHOTS:
         raise Fail("talk.invalid_argument", f"script exceeds maximum of {MAX_BATCH_SHOTS} shots per batch plan")
 
+    # Pass 1: count candidate speaker prefixes across lines so repeated speaker names are recognized
+    speaker_counts: dict[str, int] = {}
+    for raw in raw_lines:
+        body, _, _ = _strip_leading_bracket_tags(raw, limit=4)
+        sm = _SPEAKER_RE.match(body)
+        if sm:
+            cand = sm.group(1).strip()
+            if not cand.lower().startswith(("http", "https", "sha256")):
+                key = _normalize_speaker_key(cand)
+                speaker_counts[key] = speaker_counts.get(key, 0) + 1
+
     shots: list[dict] = []
     cursor_s = 0.0
     total_words = 0
 
     for idx, raw in enumerate(raw_lines, start=1):
-        line = raw
-        emotion: str | None = None
-        framing: str | None = None
+        # Extract any leading [tag] blocks (e.g. [happy] [closeup] or [excited|medium_closeup])
+        line, emotion, framing = _strip_leading_bracket_tags(raw, limit=4)
         speaker = ""
 
-        # Extract any leading [tag] blocks (e.g. [happy] [closeup] or [excited|medium_closeup])
-        for _ in range(4):
-            m = _BRACKET_TAG_RE.match(line)
-            if not m:
-                break
-            emotion, framing = _apply_tag_tokens(m.group(1), emotion, framing)
-            line = line[m.end() :].strip()
-
-        # Optional "SPEAKER (tags): spoken text" prefix
+        # Optional "SPEAKER (tags): spoken text" prefix — only treat Prefix: as a speaker label
+        # when ALL-CAPS (e.g. HOST:), includes parenthetical tags (Jane (warm):), or repeats across lines.
         sm = _SPEAKER_RE.match(line)
         if sm:
             cand_speaker = sm.group(1).strip()
-            # Avoid treating URLs or timestamps as speakers
-            if not cand_speaker.lower().startswith(("http", "https", "sha256")):
+            paren_tags = (sm.group(2) or "").strip()
+            norm_key = _normalize_speaker_key(cand_speaker)
+            is_speaker_label = (
+                not cand_speaker.lower().startswith(("http", "https", "sha256"))
+                and (
+                    _is_all_caps_speaker(cand_speaker)
+                    or bool(paren_tags)
+                    or speaker_counts.get(norm_key, 0) >= 2
+                )
+            )
+            if is_speaker_label:
                 speaker = cand_speaker[:32]
-                if sm.group(2):
-                    emotion, framing = _apply_tag_tokens(sm.group(2), emotion, framing)
+                if paren_tags:
+                    emotion, framing = _apply_tag_tokens(paren_tags, emotion, framing)
                 line = sm.group(3).strip()
                 # Also extract trailing [tag] right after speaker prefix
                 for _ in range(2):
@@ -569,7 +602,7 @@ def parse_script_to_shots(
             {
                 "index": len(shots) + 1,
                 "speaker": speaker,
-                "text": spoken_text[:MAX_SHOT_TEXT_CHARS],
+                "text": spoken_text,
                 "word_count": word_count,
                 "emotion": emotion,
                 "framing": framing,
