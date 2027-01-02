@@ -2,6 +2,15 @@
 
 All notable releases of **Rocko Talking Studio** are documented here.
 
+## `v0.3.5`
+
+- **Windows-Safe Process Liveness (`src/runner.py`):** Upgraded `_pid_is_alive` on `os.name == "nt"` to use `ctypes.WinDLL("kernel32", use_last_error=True)` with explicit 64-bit `argtypes`/`restype`, checking `GetExitCodeProcess == 259` (`STILL_ACTIVE`) and treating `ERROR_ACCESS_DENIED` (`5`) as alive; `os.kill` and `os.killpg` remain strictly POSIX-only.
+- **Non-Clobbering Host Live Auto-Sync (`data/app.sqlite3`):** `store.bump` now creates `app_state` if absent, updates only `state_revision` and `updated_at_ns` on existing host rows (preserving `state_json`, `last_actor_*`, and `last_tool`), and wraps watermark updates best-effort in `try/except (sqlite3.Error, OSError)`. Background installer completion also bumps an existing `data/app.sqlite3`.
+- **Coalesced UI Live Sync (`ui/app.js`):** Added `pendingLiveSync`, `liveSyncInFlight`, and `runBusy()` guards so `host.state.changed` events coalesce safely, defer during active saves/renders/installs, stay read-only (zero refresh loops), clear stale conflict/batch views when items disappear, and never leave `formDirty` stuck.
+- **Strict 40 KiB Tool Stdout Cap & ANSI Stripping:** Stripped ANSI escape sequences and C0/C1 control characters from installer `log_tail`, `last_error`, and tool error messages, collapsed `\r` progress bar updates, and enforced UTF-8 JSON byte budgets across `runtime_install_status`, `batch_plan`, `_list_page`, and `main.invoke`.
+- **Page-Cache Eviction & Stale Temp Cleanup:** Extracted shared `store.evict_page_cache` (`POSIX_FADV_DONTNEED` for files >= 4 MiB) used on both SHA-256 hashes and published MP4 renders, added `runner.prune_stale_temp` (> 24h cleanup skipping symlinks and active jobs), and kept `HF_HOME`/`TORCH_HOME` confined off `C:` inside `data/runtime/.tmp`.
+- **Node UI Tests & CI Gates:** Added `tests/ui.test.mjs` covering manifest/CSP/syntax/live-sync/bridge contracts, wired `ruff check --select E4,E7,E9,F src tests` and `node --test tests/ui.test.mjs` into `.github/workflows/ci.yml`, and added Windows PID, watermark, stdout-cap, page-cache, and stale-temp unit tests.
+
 ## `v0.3.4`
 
 - **Full Untruncated Shot Script Storage (`batch_plan`):** Preserves full `spoken_text` in each shot's `"text"` field without silently chopping at 220 characters (envelope trimming applies only if the full response exceeds the 35 KiB host budget).

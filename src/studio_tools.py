@@ -400,17 +400,29 @@ def analyze_wav(
     recs: list[str] = []
 
     if actual_frames == 0 or duration_s < 0.25:
-        issues.append({"level": "error", "message": "Audio take is shorter than 0.25 s; lip-sync needs audible speech."})
+        issues.append({
+            "level": "error",
+            "message": "Audio take is shorter than 0.25 s; lip-sync needs audible speech.",
+        })
         recs.append("Record or synthesize at least 0.25 s of speech audio.")
     if peak_dbfs <= -50.0 or rms_dbfs <= -55.0:
-        issues.append({"level": "error", "message": f"Audio is near-silent (peak {peak_dbfs:.1f} dBFS, RMS {rms_dbfs:.1f} dBFS)."})
+        issues.append({
+            "level": "error",
+            "message": f"Audio is near-silent (peak {peak_dbfs:.1f} dBFS, RMS {rms_dbfs:.1f} dBFS).",
+        })
         recs.append("Normalize voice gain toward -20..-14 dBFS RMS with peak around -3..-1 dBFS.")
     if sample_rate < 8000:
-        issues.append({"level": "error", "message": f"Sample rate {sample_rate} Hz is too low for clear phoneme extraction."})
+        issues.append({
+            "level": "error",
+            "message": f"Sample rate {sample_rate} Hz is too low for clear phoneme extraction.",
+        })
         recs.append("Resample narration to 16000 Hz or 24000 Hz mono 16-bit PCM WAV.")
 
     if clipping_count > 0:
-        issues.append({"level": "warning", "message": f"Detected {clipping_count} clipped sample(s) hitting digital full scale."})
+        issues.append({
+            "level": "warning",
+            "message": f"Detected {clipping_count} clipped sample(s) hitting digital full scale.",
+        })
         recs.append("Lower gain or apply a soft limiter at -1.0 dBFS to eliminate clipping.")
     elif peak_dbfs > -0.5 and peak_dbfs > -50.0:
         issues.append({"level": "warning", "message": f"Peak level is hot ({peak_dbfs:.2f} dBFS); minimal headroom."})
@@ -419,15 +431,25 @@ def analyze_wav(
         issues.append({"level": "warning", "message": f"Average speech loudness is quiet ({rms_dbfs:.1f} dBFS RMS)."})
         recs.append("Boost speech loudness toward -20..-14 dBFS RMS for crisp jaw articulation.")
     if channels > 1:
-        issues.append({"level": "warning", "message": f"Take has {channels} channels; mono (1 ch) is ideal for MuseTalk."})
+        issues.append({
+            "level": "warning",
+            "message": f"Take has {channels} channels; mono (1 ch) is ideal for MuseTalk.",
+        })
         recs.append("Downmix to mono WAV before final render to avoid stereo phase imbalance.")
     if sample_rate >= 8000 and sample_rate not in (16000, 22050, 24000, 44100, 48000):
         issues.append({"level": "warning", "message": f"Non-standard sample rate ({sample_rate} Hz)."})
         recs.append("Use 16000 Hz, 24000 Hz, or 48000 Hz WAV for predictable frame alignment.")
     if bit_depth < 16:
-        issues.append({"level": "warning", "message": f"Low bit depth ({bit_depth}-bit PCM); quantization noise may degrade lip-sync."})
+        issues.append({
+            "level": "warning",
+            "message": f"Low bit depth ({bit_depth}-bit PCM); quantization noise may degrade lip-sync.",
+        })
         recs.append("Export as 16-bit signed PCM WAV.")
-    if actual_frames > 0 and first_active_frame is not None and (leading_silence_ms > 1500 or trailing_silence_ms > 1500):
+    if (
+        actual_frames > 0
+        and first_active_frame is not None
+        and (leading_silence_ms > 1500 or trailing_silence_ms > 1500)
+    ):
         issues.append(
             {
                 "level": "warning",
@@ -436,7 +458,10 @@ def analyze_wav(
         )
         recs.append("Trim leading/trailing silence under 1500 ms to avoid idle mouth drift.")
     if duration_s > 300.0:
-        issues.append({"level": "warning", "message": f"Take is {duration_s:.1f} s (> 5 min); long clips increase GPU memory pressure."})
+        issues.append({
+            "level": "warning",
+            "message": f"Take is {duration_s:.1f} s (> 5 min); long clips increase GPU memory pressure.",
+        })
         recs.append("Split long narration into per-shot takes using batch_plan.")
 
     has_error = any(i["level"] == "error" for i in issues)
@@ -448,11 +473,17 @@ def analyze_wav(
     elif has_warning:
         verdict = "warning"
         ready = True
-        summary = f"Usable for lip-sync with {len(issues)} warning(s) ({duration_s:.2f}s · {sample_rate} Hz · {bit_depth}-bit)."
+        summary = (
+            f"Usable for lip-sync with {len(issues)} warning(s) "
+            f"({duration_s:.2f}s · {sample_rate} Hz · {bit_depth}-bit)."
+        )
     else:
         verdict = "ready"
         ready = True
-        summary = f"Lip-sync ready ({duration_s:.2f}s · {sample_rate} Hz · {channels}ch · {bit_depth}-bit · peak {peak_dbfs:.1f} dBFS)."
+        summary = (
+            f"Lip-sync ready ({duration_s:.2f}s · {sample_rate} Hz · "
+            f"{channels}ch · {bit_depth}-bit · peak {peak_dbfs:.1f} dBFS)."
+        )
         recs.append("Audio levels, silence margins, and format look clean for MuseTalk & LivePortrait.")
 
     return {

@@ -28,10 +28,25 @@ POLL = 2.0
 INSTALL_TIMEOUT_SECONDS = 1800
 LOG_TAIL_LINES = 25
 LOG_TAIL_LINE_CHARS = 200
+MAX_LOG_TAIL_BYTES = 8192
+STALE_TEMP_MAX_AGE_S = 86400.0
+_ANSI_RE = re.compile(
+    r"\x1b\[[0-9;?]*[ -/]*[@-~]"
+    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
+    r"|\x1b[@-Z\\-_]"
+)
+_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 
 STEPS = [
-    "Click Install MuseTalk in Talking Engines (or call runtime_install with accept_license=true) to clone TMElyralab/MuseTalk into data/runtime/musetalk/repo and create data/runtime/musetalk/venv.",
-    "Stage the MuseTalk model weights inside data/runtime/musetalk/repo/models (or legacy data/runtime/src/models). Weights are never auto-downloaded during render.",
+    (
+        "Click Install MuseTalk in Talking Engines (or call runtime_install with accept_license=true) "
+        "to clone TMElyralab/MuseTalk into data/runtime/musetalk/repo "
+        "and create data/runtime/musetalk/venv."
+    ),
+    (
+        "Stage the MuseTalk model weights inside data/runtime/musetalk/repo/models "
+        "(or legacy data/runtime/src/models). Weights are never auto-downloaded during render."
+    ),
     "Rocko writes TTS audio and the avatar to data/inbox/<sha256>.<ext>; finished videos go to data/outputs.",
 ]
 
@@ -373,7 +388,10 @@ def render(app, avatar, audio, bbox, fps, rid, gpu_device, progress, timeout=350
                                           "bbox_shift": bbox}}), encoding="utf-8")
     run_engine(app, build_cmd(py, cfg, out, bbox, fps), source, rid, gpu_device, progress, "MuseTalk", timeout)
     vids = sorted(
-        (p for p in out.rglob("*.mp4") if p.is_file() and p.resolve() == p and p.stat().st_size),
+        (
+            p for p in out.rglob("*.mp4")
+            if p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(out.resolve()) and p.stat().st_size
+        ),
         key=lambda p: p.stat().st_mtime,
     )
     if not vids:
@@ -413,7 +431,56 @@ def _read_json(path: Path) -> dict:
         return {}
 
 
-def _read_log_tail(log_path: Path, max_lines: int = LOG_TAIL_LINES, max_chars: int = LOG_TAIL_LINE_CHARS) -> list[str]:
+def sanitize_log_text(text: object, *, max_bytes: int | None = None) -> str:
+    """Strip ANSI escape sequences and control characters, optionally capping UTF-8 bytes."""
+    cleaned = _CTRL_RE.sub("", _ANSI_RE.sub("", str(text or "")))
+    if max_bytes is not None and max_bytes >= 0:
+        raw = cleaned.encode("utf-8")
+        if len(raw) > max_bytes:
+            cleaned = raw[:max_bytes].decode("utf-8", errors="ignore")
+    return cleaned
+
+
+def _bound_log_tail(
+    raw_lines: list[str],
+    *,
+    max_lines: int = LOG_TAIL_LINES,
+    max_chars: int = LOG_TAIL_LINE_CHARS,
+    max_bytes: int = MAX_LOG_TAIL_BYTES,
+) -> list[str]:
+    """Sanitize, clamp line length, and enforce a JSON UTF-8 byte ceiling on log_tail."""
+    cleaned: list[str] = []
+    for raw in raw_lines:
+        # Collapse carriage-return progress updates (pip/tqdm) to the latest segment.
+        parts = [seg for seg in str(raw or "").split("\r") if seg]
+        if not parts:
+            continue
+        line = sanitize_log_text(parts[-1]).strip()
+        if not line:
+            continue
+        if len(line) > max_chars:
+            line = line[:max_chars]
+        cleaned.append(line)
+    tail = cleaned[-max_lines:]
+    while tail and len(json.dumps(tail).encode("utf-8")) > max_bytes:
+        if len(tail) > 1:
+            tail.pop(0)
+        else:
+            # Trim single oversized line until its JSON encoding fits.
+            cur = tail[0]
+            while cur and len(json.dumps([cur]).encode("utf-8")) > max_bytes:
+                cur = cur[: max(0, len(cur) - 16)]
+            tail = [cur] if cur else []
+            break
+    return tail
+
+
+def _read_log_tail(
+    log_path: Path,
+    max_lines: int = LOG_TAIL_LINES,
+    max_chars: int = LOG_TAIL_LINE_CHARS,
+    max_bytes: int = MAX_LOG_TAIL_BYTES,
+) -> list[str]:
     if not log_path.is_file() or log_path.is_symlink():
         return []
     try:
@@ -425,8 +492,7 @@ def _read_log_tail(log_path: Path, max_lines: int = LOG_TAIL_LINES, max_chars: i
     except OSError:
         return []
     text = raw.decode("utf-8", errors="replace")
-    lines = [ln.rstrip("\r")[:max_chars] for ln in text.splitlines() if ln.strip()]
-    return lines[-max_lines:]
+    return _bound_log_tail(text.split("\n"), max_lines=max_lines, max_chars=max_chars, max_bytes=max_bytes)
 
 
 def _pid_is_alive(pid: int | None) -> bool:
@@ -442,16 +508,24 @@ def _pid_is_alive(pid: int | None) -> bool:
         try:
             PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
             STILL_ACTIVE = 259
-            handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            ERROR_ACCESS_DENIED = 5
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+            kernel32.OpenProcess.restype = ctypes.c_void_p
+            kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+            kernel32.GetExitCodeProcess.restype = ctypes.c_int
+            kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+            kernel32.CloseHandle.restype = ctypes.c_int
+            handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
             if not handle:
-                return False
+                return ctypes.get_last_error() == ERROR_ACCESS_DENIED
             try:
                 code = ctypes.c_ulong()
-                if ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                if kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
                     return code.value == STILL_ACTIVE
-                return False
+                return ctypes.get_last_error() == ERROR_ACCESS_DENIED
             finally:
-                ctypes.windll.kernel32.CloseHandle(handle)
+                kernel32.CloseHandle(handle)
         except Exception:
             return False
     proc_stat = Path(f"/proc/{pid}/stat")
@@ -473,6 +547,81 @@ def _pid_is_alive(pid: int | None) -> bool:
         return True
     except OSError:
         return False
+
+
+def prune_stale_temp(
+    app: Path,
+    *,
+    max_age_s: float = STALE_TEMP_MAX_AGE_S,
+    active_work_ids: set[str] | None = None,
+) -> int:
+    """Best-effort cleanup of stale staging files and orphaned work directories older than max_age_s."""
+    removed = 0
+    cutoff = time.time() - max(60.0, float(max_age_s))
+    active = active_work_ids or set()
+    try:
+        app_resolved = local_path(app)
+    except Fail:
+        return 0
+
+    def _prune_children(folder: Path, *, skip_names: set[str] | None = None, only_tmp: bool = False) -> int:
+        count = 0
+        if not folder.is_dir() or folder.is_symlink() or is_system_drive_path(folder):
+            return 0
+        folder_res = folder.resolve()
+        if not folder_res.is_relative_to(app_resolved):
+            return 0
+        try:
+            entries = list(os.scandir(folder))
+        except OSError:
+            return 0
+        for entry in entries:
+            name = entry.name
+            if skip_names and name in skip_names:
+                continue
+            if only_tmp and not (name.startswith(".") and name.endswith(".tmp")):
+                continue
+            try:
+                if entry.is_symlink():
+                    continue
+                st = entry.stat(follow_symlinks=False)
+                if st.st_mtime >= cutoff:
+                    continue
+                target = Path(entry.path)
+                if entry.is_dir(follow_symlinks=False):
+                    _safe_rmtree_child(folder, target)
+                    count += 1
+                elif entry.is_file(follow_symlinks=False):
+                    target_res = target.resolve()
+                    if target_res.is_relative_to(folder_res) and not is_system_drive_path(target_res):
+                        target.unlink(missing_ok=True)
+                        count += 1
+            except (Fail, OSError):
+                continue
+        return count
+
+    try:
+        removed += _prune_children(local_path(app_resolved, "data", "runtime", ".tmp"))
+    except Fail:
+        pass
+    try:
+        removed += _prune_children(local_path(app_resolved, "data", "work"), skip_names=active)
+    except Fail:
+        pass
+    for backend in BACKENDS:
+        try:
+            bdir = local_path(app_resolved, "data", "runtime", backend)
+            if not bdir.is_dir() or bdir.is_symlink():
+                continue
+            state_data = _read_json(bdir / "install_state.json")
+            raw_pid = state_data.get("pid")
+            pid = raw_pid if (isinstance(raw_pid, int) and not isinstance(raw_pid, bool) and raw_pid > 0) else 0
+            if state_data.get("state") == "installing" and pid > 0 and _pid_is_alive(pid):
+                continue
+            removed += _prune_children(bdir, only_tmp=True)
+        except (Fail, OSError):
+            continue
+    return removed
 
 
 def _backend_lock_path(app: Path, backend: str) -> Path:
@@ -557,7 +706,9 @@ def _installer_env(tmp_root: Path) -> dict[str, str]:
     pip_dir = tmp_root / "pip"
     home_dir = tmp_root / "home"
     xdg_dir = tmp_root / "xdg"
-    for d in (tmp_root, tmp_dir, pip_dir, home_dir, xdg_dir):
+    hf_dir = tmp_root / "hf"
+    torch_dir = tmp_root / "torch"
+    for d in (tmp_root, tmp_dir, pip_dir, home_dir, xdg_dir, hf_dir, torch_dir):
         if d.is_symlink() or is_system_drive_path(d):
             raise Fail("talk.unsafe_path", "Installer temp/cache directories must stay off the system drive")
         d.mkdir(parents=True, exist_ok=True)
@@ -576,6 +727,8 @@ def _installer_env(tmp_root: Path) -> dict[str, str]:
         PIP_CACHE_DIR=str(pip_dir),
         PIP_DISABLE_PIP_VERSION_CHECK="1",
         XDG_CACHE_HOME=str(xdg_dir),
+        HF_HOME=str(hf_dir),
+        TORCH_HOME=str(torch_dir),
         GIT_TERMINAL_PROMPT="0",
         PYTHONNOUSERSITE="1",
         PYTHONDONTWRITEBYTECODE="1",
@@ -678,7 +831,7 @@ def backend_install_status(app: Path, backend: str) -> dict:
     receipt = _read_json(bdir / "install.json")
     log_tail = _read_log_tail(log_path)
     if not log_tail and isinstance(state_data.get("log_tail"), list):
-        log_tail = [str(x)[:LOG_TAIL_LINE_CHARS] for x in state_data["log_tail"][-LOG_TAIL_LINES:]]
+        log_tail = _bound_log_tail([str(x) for x in state_data["log_tail"]])
 
     raw_pid = state_data.get("pid")
     pid = raw_pid if (isinstance(raw_pid, int) and not isinstance(raw_pid, bool) and raw_pid > 0) else 0
@@ -735,7 +888,7 @@ def backend_install_status(app: Path, backend: str) -> dict:
         "started_at": str(state_data.get("started_at") or receipt.get("installed_at") or ""),
         "updated_at": str(state_data.get("updated_at") or receipt.get("installed_at") or ""),
         "finished_at": str(state_data.get("finished_at") or receipt.get("installed_at") or ""),
-        "last_error": last_error[:300],
+        "last_error": sanitize_log_text(last_error, max_bytes=300),
     }
 
 
@@ -776,7 +929,10 @@ def require_license(backend: str, accept_license: object) -> dict[str, str]:
     if accept_license is not True:
         raise Fail(
             "license_required",
-            f"Explicit license acceptance (accept_license=true) is required to install {spec['name']} from {spec['repo_url']}.",
+            (
+                f"Explicit license acceptance (accept_license=true) is required "
+                f"to install {spec['name']} from {spec['repo_url']}."
+            ),
             backend=backend,
             repo_url=spec["repo_url"],
             license=spec["license"],
@@ -815,6 +971,7 @@ def start_install(
             )
 
         bdir.mkdir(parents=True, exist_ok=True)
+        prune_stale_temp(app)
         env = _installer_env(tmp_root)
         run_id = uuid.uuid4().hex[:16]
         started_at = _utc_now()
@@ -1076,10 +1233,14 @@ def run_install_worker(
             "started_at": started_at,
             "updated_at": now,
             "finished_at": now if finished else "",
-            "last_error": last_error[:300],
+            "last_error": sanitize_log_text(last_error, max_bytes=300),
             "log_tail": _read_log_tail(log_path),
         }
         _with_state_lock(lock_path, lambda: _atomic_write_json(state_path, payload))
+        if finished:
+            import store as _store
+
+            _store.bump_existing_host_db(app / "data" / "app.sqlite3")
         return payload
 
     try:
@@ -1139,7 +1300,10 @@ def run_install_worker(
                         shutil.move(str(wbak), str(wdest))
                         append_log(f"Restored user-staged {wname}/ after clone failure.")
                     except OSError as restore_exc:
-                        append_log(f"WARNING: Could not restore {wname}/ (kept safely in {wbak.parent.name}): {restore_exc}")
+                        append_log(
+                            f"WARNING: Could not restore {wname}/ "
+                            f"(kept safely in {wbak.parent.name}): {restore_exc}"
+                        )
             raise
         finally:
             if (

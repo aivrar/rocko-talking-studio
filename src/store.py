@@ -1,5 +1,12 @@
 """SQLite access for talk_* tables. Each change bumps the host watermark in the same transaction."""
-import contextlib, hashlib, json, os, re, sqlite3, time, uuid
+import contextlib
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import time
+import uuid
 from pathlib import Path
 
 REF = re.compile(r"^(|sha256:[0-9a-f]{64})$")
@@ -54,22 +61,67 @@ def tx(c):
     c.execute("COMMIT")
 
 
-def bump(c, what):
+def bump(c, what=None):
+    """Best-effort bump of host app_state watermark without clobbering host columns."""
     now = time.time_ns()
-    r = c.execute("SELECT state_json FROM app_state WHERE id=1").fetchone()
-    if r is None:
-        c.execute("INSERT INTO app_state(id,state_json,state_revision,updated_at_ns) VALUES(1,'{}',0,?)", (now,))
-        st = {}
-    else:
-        try:
-            st = json.loads(r[0] or "{}")
-        except ValueError:
-            st = {}
-    if not isinstance(st, dict):
-        st = {}
-    st["talk"] = {"last": what, "at_ns": now}
-    c.execute("UPDATE app_state SET state_json=?,state_revision=state_revision+1,updated_at_ns=? WHERE id=1",
-              (json.dumps(st), now))
+    try:
+        c.execute(
+            "CREATE TABLE IF NOT EXISTS app_state("
+            "id INTEGER PRIMARY KEY,"
+            "state_json TEXT NOT NULL DEFAULT '{}',"
+            "state_revision INTEGER NOT NULL DEFAULT 0,"
+            "updated_at_ns INTEGER NOT NULL DEFAULT 0)"
+        )
+        c.execute(
+            "INSERT OR IGNORE INTO app_state(id,state_json,state_revision,updated_at_ns) VALUES(1,'{}',0,?)",
+            (now,),
+        )
+        c.execute(
+            "UPDATE app_state SET state_revision=state_revision+1,updated_at_ns=? WHERE id=1",
+            (now,),
+        )
+    except (sqlite3.Error, OSError):
+        pass
+
+
+def bump_existing_host_db(db_path):
+    """Best-effort state_revision bump on an existing host SQLite database without creating it."""
+    try:
+        p = Path(db_path)
+        if not p.is_file() or p.is_symlink():
+            return
+        with contextlib.closing(connect(p, read_only=False)) as c:
+            with tx(c):
+                bump(c)
+    except (sqlite3.Error, OSError):
+        pass
+
+
+def evict_page_cache(fd_or_path, min_bytes=4 << 20):
+    """Advise the OS kernel to drop cached pages for large files on Linux/WSL2."""
+    fadvise = getattr(os, "posix_fadvise", None)
+    dontneed = getattr(os, "POSIX_FADV_DONTNEED", None)
+    if fadvise is None or dontneed is None:
+        return False
+    try:
+        if isinstance(fd_or_path, int):
+            if os.fstat(fd_or_path).st_size >= min_bytes:
+                fadvise(fd_or_path, 0, 0, dontneed)
+                return True
+            return False
+        p = Path(fd_or_path)
+        if p.is_symlink() or not p.is_file():
+            return False
+        if p.stat().st_size >= min_bytes:
+            fd = os.open(str(p), os.O_RDONLY)
+            try:
+                fadvise(fd, 0, 0, dontneed)
+                return True
+            finally:
+                os.close(fd)
+    except (OSError, ValueError):
+        pass
+    return False
 
 
 def sha256_file(p):
@@ -77,14 +129,7 @@ def sha256_file(p):
     with Path(p).open("rb") as f:
         for b in iter(lambda: f.read(1 << 20), b""):
             d.update(b)
-        fadvise = getattr(os, "posix_fadvise", None)
-        dontneed = getattr(os, "POSIX_FADV_DONTNEED", None)
-        if fadvise is not None and dontneed is not None:
-            try:
-                if os.fstat(f.fileno()).st_size >= (4 << 20):
-                    fadvise(f.fileno(), 0, 0, dontneed)
-            except (OSError, ValueError):
-                pass
+        evict_page_cache(f.fileno())
     return d.hexdigest()
 
 
@@ -93,7 +138,7 @@ def inbox(app, ref):
     if not isinstance(ref, str) or not ref or not REF.fullmatch(ref):
         return None, "invalid inbox reference"
     folder = app / "data" / "inbox"
-    if folder.resolve() != folder:
+    if folder.is_symlink() or folder.resolve() != folder:
         return None, "inbox must be inside the app"
     h = ref[7:]
     for p in sorted(folder.glob(h + ".*")):
@@ -170,7 +215,11 @@ def reconcile_stale_renders(c, is_pid_alive_fn, *, stale_after_s=86400):
         return []
     cols = {r[1] for r in c.execute("PRAGMA table_info(talk_renders)").fetchall()}
     has_pid = "pid" in cols
-    sel = "SELECT id, session_id, created_at, pid FROM talk_renders WHERE status='running'" if has_pid else "SELECT id, session_id, created_at, 0 AS pid FROM talk_renders WHERE status='running'"
+    sel = (
+        "SELECT id, session_id, created_at, pid FROM talk_renders WHERE status='running'"
+        if has_pid
+        else "SELECT id, session_id, created_at, 0 AS pid FROM talk_renders WHERE status='running'"
+    )
     rows = c.execute(sel).fetchall()
     now = int(time.time())
     stale = []
@@ -183,7 +232,10 @@ def reconcile_stale_renders(c, is_pid_alive_fn, *, stale_after_s=86400):
         with tx(c):
             for rid, sid in stale:
                 c.execute("UPDATE talk_renders SET status='failed' WHERE id=? AND status='running'", (rid,))
-                still = c.execute("SELECT 1 FROM talk_renders WHERE session_id=? AND status='running'", (sid,)).fetchone()
+                still = c.execute(
+                    "SELECT 1 FROM talk_renders WHERE session_id=? AND status='running'",
+                    (sid,),
+                ).fetchone()
                 if not still:
                     c.execute("UPDATE talk_sessions SET status='failed' WHERE id=? AND status='rendering'", (sid,))
             bump(c, "render_reconciled")
@@ -206,6 +258,13 @@ def list_renders(c, offset=0):
     rows = c.execute("SELECT id,session_id,status,relative_path,sha256,created_at FROM talk_renders "
                      "ORDER BY created_at DESC,rowid DESC LIMIT ? OFFSET ?", (max(0, 200 - offset), offset))
     return [dict(r) for r in rows]
+
+
+def active_render_ids(c):
+    if not has_tables(c) or not c.execute("SELECT 1 FROM sqlite_master WHERE name='talk_renders'").fetchone():
+        return set()
+    rows = c.execute("SELECT id FROM talk_renders WHERE status='running'").fetchall()
+    return {str(r[0]) for r in rows}
 
 
 def has_active_renders(c):

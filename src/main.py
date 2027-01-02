@@ -8,18 +8,37 @@ from contextlib import closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import portrait, runner, store, studio_tools  # noqa: E402
+import portrait  # noqa: E402
+import runner  # noqa: E402
+import store  # noqa: E402
+import studio_tools  # noqa: E402
 from store import Fail  # noqa: E402
 
 
+MAX_RESPONSE_BYTES = 36000
+SAFE_LIST_BYTES = 34000
+
+
+def _json_bytes(obj):
+    return len(json.dumps(obj).encode("utf-8"))
+
+
+def _db_path(ctx):
+    if ctx.get("db_path"):
+        return ctx["db_path"]
+    if ctx.get("data_dir"):
+        return str(Path(ctx["data_dir"]) / "app.sqlite3")
+    raise Fail("talk.unsafe_path", "Missing database path")
+
+
 def app_dir(ctx):
-    return runner.assert_safe_workspace(ctx["db_path"])
+    return runner.assert_safe_workspace(_db_path(ctx))
 
 
 def need_write(ctx):
     if ctx.get("read_only"):
         raise Fail("talk.read_only", "app is in read-only mode")
-    runner.assert_safe_workspace(ctx["db_path"])
+    runner.assert_safe_workspace(_db_path(ctx))
 
 
 def _sid(a):
@@ -37,7 +56,7 @@ def _int(a, k, lo, hi):
 
 
 def _ro(ctx):
-    return closing(store.connect(ctx["db_path"], read_only=True))
+    return closing(store.connect(_db_path(ctx), read_only=True))
 
 
 def input_issues(app, s):
@@ -62,9 +81,9 @@ def _list_page(a, ctx, key, load):
         rows = load(c, offset)
     items = []
     result = {"ok": True, key: items}
-    remaining = 35000 - len(json.dumps(result))
+    remaining = SAFE_LIST_BYTES - _json_bytes(result)
     for row in rows:
-        remaining -= len(json.dumps(row)) + 2
+        remaining -= _json_bytes(row) + 2
         if remaining < 0:
             result["next_offset"] = offset + len(items)
             break
@@ -97,7 +116,7 @@ def session_save(a, ctx):
         _sid(a)
     if a.get("expected_revision") is not None:
         _int(a, "expected_revision", 0, 2**31)
-    with closing(store.connect(ctx["db_path"])) as c:
+    with closing(store.connect(_db_path(ctx))) as c:
         sid, rev = store.save(c, a)
     return {"ok": True, "session_id": sid, "revision": rev}
 
@@ -157,6 +176,7 @@ def _publish(c, app, sid, ctx, render_video):
             raise Fail("talk.render_failed", "Engine produced an empty video")
         vid.replace(dest)
         moved = True
+        store.evict_page_cache(dest)
         rel = dest.relative_to(app).as_posix()
         store.finish(c, rid, sid, True, rel, sha, size)
     except BaseException:
@@ -165,7 +185,9 @@ def _publish(c, app, sid, ctx, render_video):
         store.finish(c, rid, sid, False)
         raise
     finally:
-        shutil.rmtree(app / "data" / "work" / rid, ignore_errors=True)
+        work_rid = app / "data" / "work" / rid
+        if work_rid.exists() and not work_rid.is_symlink():
+            shutil.rmtree(work_rid, ignore_errors=True)
     progress(100, "done")
     return {"ok": True, "render_id": rid, "relative_path": rel, "sha256": sha, "bytes": size}
 
@@ -173,7 +195,7 @@ def _publish(c, app, sid, ctx, render_video):
 def lipsync_render(a, ctx):
     need_write(ctx)
     app, sid = app_dir(ctx), _sid(a)
-    with closing(store.connect(ctx["db_path"])) as c:
+    with closing(store.connect(_db_path(ctx))) as c:
         s = store.get(c, sid)
         _, miss = runner.runtime(app)
         if miss:
@@ -233,15 +255,17 @@ def portrait_animate(a, ctx):
                                  lambda p, m: progress(50 + p // 2, m), timeout=remaining)
         return portrait.render(app, avatar, driving, motion, rid, gpu, progress)
 
-    with closing(store.connect(ctx["db_path"])) as c:
+    with closing(store.connect(_db_path(ctx))) as c:
         return {"engine": engine, **_publish(c, app, sid, ctx, render_video)}
 
 
 def render_list(a, ctx):
     if not ctx.get("read_only"):
         try:
-            with closing(store.connect(ctx["db_path"])) as c:
+            with closing(store.connect(_db_path(ctx))) as c:
                 store.reconcile_stale_renders(c, runner._pid_is_alive)
+                active_ids = store.active_render_ids(c)
+            runner.prune_stale_temp(app_dir(ctx), active_work_ids=active_ids)
         except Exception:
             pass
     return _list_page(a, ctx, "renders", store.list_renders)
@@ -280,7 +304,7 @@ def runtime_install(a, ctx):
     if not isinstance(reuse_system_torch, bool):
         raise Fail("talk.invalid_argument", "reuse_system_torch must be a boolean")
     runner.require_license(backend, accept_license)
-    with closing(store.connect(ctx["db_path"])) as c:
+    with closing(store.connect(_db_path(ctx))) as c:
         store.reconcile_stale_renders(c, runner._pid_is_alive)
         if store.has_active_renders(c):
             raise Fail(
@@ -309,7 +333,7 @@ def runtime_remove(a, ctx):
     need_write(ctx)
     app = app_dir(ctx)
     backend = runner.validate_backend(a.get("backend"))
-    with closing(store.connect(ctx["db_path"])) as c:
+    with closing(store.connect(_db_path(ctx))) as c:
         store.reconcile_stale_renders(c, runner._pid_is_alive)
         if store.has_active_renders(c):
             raise Fail(
@@ -392,22 +416,29 @@ def audio_inspect(a, ctx):
 def _batch_response(result):
     # Keep every shot and its timing. Shorten only the returned previews,
     # accounting for JSON escaping and leaving room for the host envelope.
-    if len(json.dumps(result)) > 35000:
+    if _json_bytes(result) > SAFE_LIST_BYTES:
         shots = result["plan"]["shots"]
+        if not shots:
+            return result
         texts = [shot.pop("text") for shot in shots]
         for shot in shots:
             shot["text"] = ""
-        budget = (35000 - len(json.dumps(result))) // len(shots)
+        budget = (SAFE_LIST_BYTES - _json_bytes(result)) // len(shots)
         for shot, text in zip(shots, texts):
-            if len(json.dumps(text)) - 2 <= budget:
+            if budget < 6:
+                shot["text"] = ""
+                continue
+            if _json_bytes(text) - 2 <= budget:
                 shot["text"] = text
                 continue
             remaining = budget - 6  # escaped ellipsis
+            truncated = text
             for i, char in enumerate(text):
-                remaining -= len(json.dumps(char)) - 2
+                remaining -= _json_bytes(char) - 2
                 if remaining < 0:
-                    shot["text"] = text[:i] + "…"
+                    truncated = text[:i] + "…"
                     break
+            shot["text"] = truncated
     return result
 
 
@@ -428,9 +459,9 @@ def batch_plan(a, ctx):
             rows = store.list_batch_plans(c, offset, session_id=session_id.strip())
         items = []
         result = {"ok": True, "action": "list", "plans": items}
-        remaining = 35000 - len(json.dumps(result))
+        remaining = SAFE_LIST_BYTES - _json_bytes(result)
         for row in rows:
-            remaining -= len(json.dumps(row)) + 2
+            remaining -= _json_bytes(row) + 2
             if remaining < 0:
                 result["next_offset"] = offset + len(items)
                 break
@@ -450,7 +481,7 @@ def batch_plan(a, ctx):
         pid = a.get("plan_id")
         if not isinstance(pid, str) or not 0 < len(pid) <= 64:
             raise Fail("talk.invalid_argument", "plan_id must be a non-empty string")
-        with closing(store.connect(ctx["db_path"])) as c:
+        with closing(store.connect(_db_path(ctx))) as c:
             deleted = store.delete_batch_plan(c, pid)
         return {"ok": True, "action": "delete", "plan_id": pid, "deleted": deleted}
 
@@ -486,7 +517,7 @@ def batch_plan(a, ctx):
     if not isinstance(raw_name, str) or len(raw_name) > 120:
         raise Fail("talk.invalid_argument", "name must be text up to 120 characters")
 
-    with closing(store.connect(ctx["db_path"])) as c:
+    with closing(store.connect(_db_path(ctx))) as c:
         sess = store.get(c, session_id) if session_id else None
         if script is None:
             if sess is None:
@@ -540,10 +571,12 @@ def invoke(tool, arguments, context):
         if fn is None:
             raise Fail("talk.unknown_tool", "unknown tool: %s" % str(tool)[:60])
         result = fn(arguments or {}, context)
-        if len(json.dumps(result)) >= 36000:
+        if _json_bytes(result) >= MAX_RESPONSE_BYTES:
             raise Fail("talk.response_too_large", "Response exceeds the size limit")
         return result
     except Fail as e:
-        return {"ok": False, "error": {"code": e.code, "message": e.message[:300], **e.extra}}
+        msg = runner.sanitize_log_text(e.message, max_bytes=300)
+        return {"ok": False, "error": {"code": e.code, "message": msg, **e.extra}}
     except Exception as e:
-        return {"ok": False, "error": {"code": "talk.internal", "message": e.__class__.__name__ + ": " + str(e)[:300]}}
+        msg = runner.sanitize_log_text(e.__class__.__name__ + ": " + str(e), max_bytes=300)
+        return {"ok": False, "error": {"code": "talk.internal", "message": msg}}

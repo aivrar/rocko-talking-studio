@@ -18,6 +18,25 @@ let runtime;
 let installStatuses = {};
 let installPollTimer = null;
 let wasInstalling = false;
+let liveSyncInFlight = false;
+let pendingLiveSync = false;
+let busyCount = 0;
+
+function isBusy() {
+  return busyCount > 0;
+}
+
+async function runBusy(fn) {
+  busyCount += 1;
+  try {
+    return await fn();
+  } finally {
+    busyCount = Math.max(0, busyCount - 1);
+    if (!isBusy() && pendingLiveSync) {
+      scheduleLiveSync();
+    }
+  }
+}
 
 function banner(msg, danger = false) {
   const el = $('banner');
@@ -66,14 +85,16 @@ async function reloadSelectedSession() {
     clearConflictBanner();
     return;
   }
-  try {
-    const full = (await api('session_get', { session_id: targetId })).session;
-    populateSessionForm(full);
-    renderSessions();
-    banner(`Reloaded "${full.name}" (rev ${full.revision}).`);
-  } catch (error) {
-    banner(error.message, true);
-  }
+  await runBusy(async () => {
+    try {
+      const full = (await api('session_get', { session_id: targetId })).session;
+      populateSessionForm(full);
+      renderSessions();
+      banner(`Reloaded "${full.name}" (rev ${full.revision}).`);
+    } catch (error) {
+      banner(error.message, true);
+    }
+  });
 }
 
 async function api(tool, args = {}) {
@@ -552,46 +573,50 @@ async function handleInstall(backend) {
   const errEl = $(`err-${backend}`);
   errEl.hidden = true;
   errEl.textContent = '';
-  try {
-    const res = await api('runtime_install', {
-      backend,
-      accept_license: Boolean(lic.checked),
-      reuse_system_torch: Boolean(torch.checked),
-    });
-    banner(`Started ${engineNames[backend]} installer (PID ${res.pid}). Watching live logs…`);
-    await refreshInstallStatusOnly();
-  } catch (error) {
-    if (error.code === 'license_required') {
-      const repo = error.details?.repo_url ? ` (${error.details.repo_url})` : '';
-      const text = error.details?.license_text ? ` ${error.details.license_text}` : '';
-      errEl.textContent = `${error.message}${repo}${text}`;
-      errEl.hidden = false;
-      lic.focus();
-    } else {
-      errEl.textContent = error.message;
-      errEl.hidden = false;
+  await runBusy(async () => {
+    try {
+      const res = await api('runtime_install', {
+        backend,
+        accept_license: Boolean(lic.checked),
+        reuse_system_torch: Boolean(torch.checked),
+      });
+      banner(`Started ${engineNames[backend]} installer (PID ${res.pid}). Watching live logs…`);
+      await refreshInstallStatusOnly();
+    } catch (error) {
+      if (error.code === 'license_required') {
+        const repo = error.details?.repo_url ? ` (${error.details.repo_url})` : '';
+        const text = error.details?.license_text ? ` ${error.details.license_text}` : '';
+        errEl.textContent = `${error.message}${repo}${text}`;
+        errEl.hidden = false;
+        lic.focus();
+      } else {
+        errEl.textContent = error.message;
+        errEl.hidden = false;
+      }
+      banner(error.message, true);
     }
-    banner(error.message, true);
-  }
+  });
 }
 
 async function handleRemove(backend) {
   const errEl = $(`err-${backend}`);
   errEl.hidden = true;
   errEl.textContent = '';
-  try {
-    const res = await api('runtime_remove', { backend });
-    banner(
-      res.removed
-        ? `Removed ${engineNames[backend]} runtime at ${res.removed_path}.`
-        : `${engineNames[backend]} runtime was not installed.`,
-    );
-    await refresh();
-  } catch (error) {
-    errEl.textContent = error.message;
-    errEl.hidden = false;
-    banner(error.message, true);
-  }
+  await runBusy(async () => {
+    try {
+      const res = await api('runtime_remove', { backend });
+      banner(
+        res.removed
+          ? `Removed ${engineNames[backend]} runtime at ${res.removed_path}.`
+          : `${engineNames[backend]} runtime was not installed.`,
+      );
+      await refresh();
+    } catch (error) {
+      errEl.textContent = error.message;
+      errEl.hidden = false;
+      banner(error.message, true);
+    }
+  });
 }
 
 for (const backend of BACKENDS) {
@@ -690,28 +715,30 @@ $('btn-bp-create')?.addEventListener('click', async () => {
     payload.session_id = selected.id;
     payload.expected_revision = selected.revision;
   }
-  try {
-    const res = await api('batch_plan', payload);
-    renderActiveBatchPlan(res.plan);
-    if (payload.sync_to_session && selected?.id === payload.session_id &&
-        selected.revision === payload.expected_revision && res.session_revision !== undefined) {
-      selected = { ...selected, script, fps, revision: res.session_revision };
-      if ($('s-script').value === previousScript) $('s-script').value = script;
-      if ($('s-fps').value === previousFps) $('s-fps').value = String(fps);
+  await runBusy(async () => {
+    try {
+      const res = await api('batch_plan', payload);
+      renderActiveBatchPlan(res.plan);
+      if (payload.sync_to_session && selected?.id === payload.session_id &&
+          selected.revision === payload.expected_revision && res.session_revision !== undefined) {
+        selected = { ...selected, script, fps, revision: res.session_revision };
+        if ($('s-script').value === previousScript) $('s-script').value = script;
+        if ($('s-fps').value === previousFps) $('s-fps').value = String(fps);
+      }
+      banner(`Saved batch plan "${res.plan.name}" (${res.plan.shot_count} shots · ${Number(res.plan.total_duration_s).toFixed(2)}s).`);
+      await refresh();
+    } catch (error) {
+      if (error.code === 'talk.revision_conflict') {
+        const curRev = error.details?.current_revision;
+        showConflictBanner(
+          `Batch sync conflict: session changed on disk${curRev !== undefined ? ` (server rev ${curRev})` : ''}. Reload latest before syncing.`,
+          selected?.id || null,
+          curRev ?? null,
+        );
+      }
+      banner(error.message, true);
     }
-    banner(`Saved batch plan "${res.plan.name}" (${res.plan.shot_count} shots · ${Number(res.plan.total_duration_s).toFixed(2)}s).`);
-    await refresh();
-  } catch (error) {
-    if (error.code === 'talk.revision_conflict') {
-      const curRev = error.details?.current_revision;
-      showConflictBanner(
-        `Batch sync conflict: session changed on disk${curRev !== undefined ? ` (server rev ${curRev})` : ''}. Reload latest before syncing.`,
-        selected?.id || null,
-        curRev ?? null,
-      );
-    }
-    banner(error.message, true);
-  }
+  });
 });
 
 $('btn-new').addEventListener('click', () => {
@@ -728,36 +755,38 @@ $('btn-new').addEventListener('click', () => {
   renderSessions();
 });
 $('btn-save').addEventListener('click', async () => {
-  try {
-    const payload = {
-      name: $('s-name').value.trim(),
-      avatar_ref: $('s-avatar').value.trim(),
-      audio_ref: $('s-audio').value.trim(),
-      script: $('s-script').value,
-      bbox_shift: Number($('s-bbox').value) || 0,
-      fps: Number($('s-fps').value) || 25,
-    };
-    if (selected) {
-      payload.session_id = selected.id;
-      payload.expected_revision = selected.revision;
+  await runBusy(async () => {
+    try {
+      const payload = {
+        name: $('s-name').value.trim(),
+        avatar_ref: $('s-avatar').value.trim(),
+        audio_ref: $('s-audio').value.trim(),
+        script: $('s-script').value,
+        bbox_shift: Number($('s-bbox').value) || 0,
+        fps: Number($('s-fps').value) || 25,
+      };
+      if (selected) {
+        payload.session_id = selected.id;
+        payload.expected_revision = selected.revision;
+      }
+      const r = await api('session_save', payload);
+      selected = { ...(selected || {}), ...payload, id: r.session_id, revision: r.revision };
+      formDirty = false;
+      clearConflictBanner();
+      banner(`Saved session ${r.session_id} (rev ${r.revision}).`);
+      await refresh();
+    } catch (e) {
+      if (e.code === 'talk.revision_conflict') {
+        const curRev = e.details?.current_revision;
+        showConflictBanner(
+          `Save conflict: session changed on disk${curRev !== undefined ? ` (server rev ${curRev})` : ''}. Click Reload Latest before saving again.`,
+          selected?.id || null,
+          curRev ?? null,
+        );
+      }
+      banner(e.message, true);
     }
-    const r = await api('session_save', payload);
-    selected = { ...(selected || {}), ...payload, id: r.session_id, revision: r.revision };
-    formDirty = false;
-    clearConflictBanner();
-    banner(`Saved session ${r.session_id} (rev ${r.revision}).`);
-    await refresh();
-  } catch (e) {
-    if (e.code === 'talk.revision_conflict') {
-      const curRev = e.details?.current_revision;
-      showConflictBanner(
-        `Save conflict: session changed on disk${curRev !== undefined ? ` (server rev ${curRev})` : ''}. Click Reload Latest before saving again.`,
-        selected?.id || null,
-        curRev ?? null,
-      );
-    }
-    banner(e.message, true);
-  }
+  });
 });
 
 function resetMotion() {
@@ -825,60 +854,96 @@ $('btn-plan').addEventListener('click', async () => {
 $('btn-render').addEventListener('click', async () => {
   const button = $('btn-render');
   button.disabled = true;
+  await runBusy(async () => {
+    try {
+      const job = jobOptions();
+      banner(`Rendering with ${engineNames[job.engine]}…`);
+      const result = job.engine === 'musetalk'
+        ? await api('lipsync_render', { session_id: job.session_id })
+        : await api('portrait_animate', { ...job, mode: 'render' });
+      banner(`Video saved to ${result.relative_path} · SHA-256 ${result.sha256}`);
+      await refresh();
+    } catch (error) {
+      banner(error.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  });
+});
+
+async function performLiveSync() {
+  if (liveSyncInFlight || isBusy()) {
+    pendingLiveSync = true;
+    return;
+  }
+  liveSyncInFlight = true;
+  pendingLiveSync = false;
   try {
-    const job = jobOptions();
-    banner(`Rendering with ${engineNames[job.engine]}…`);
-    const result = job.engine === 'musetalk'
-      ? await api('lipsync_render', { session_id: job.session_id })
-      : await api('portrait_animate', { ...job, mode: 'render' });
-    banner(`Video saved to ${result.relative_path} · SHA-256 ${result.sha256}`);
     await refresh();
+    if (activeBatchPlan?.id && !batchPlans.some((p) => p.id === activeBatchPlan.id)) {
+      renderActiveBatchPlan(null);
+    }
+    if (!selected?.id) {
+      if (remoteConflict) clearConflictBanner();
+      return;
+    }
+    const updated = sessions.find((s) => s.id === selected.id);
+    if (!updated) {
+      if (remoteConflict?.sessionId === selected.id) clearConflictBanner();
+      return;
+    }
+    if (updated.revision === selected.revision) {
+      selected = { ...selected, status: updated.status };
+      return;
+    }
+    if (formDirty) {
+      selected = { ...selected, status: updated.status };
+      showConflictBanner(
+        `Session "${updated.name}" was updated elsewhere to rev ${updated.revision} (unsaved edits from rev ${selected.revision}). Click Reload Latest to refresh before saving.`,
+        updated.id,
+        updated.revision,
+      );
+      return;
+    }
+    const full = (await api('session_get', { session_id: updated.id })).session;
+    if (formDirty) {
+      selected = { ...selected, status: full.status };
+      showConflictBanner(
+        `Session "${full.name}" was updated elsewhere to rev ${full.revision} (unsaved edits from rev ${selected.revision}). Click Reload Latest to refresh before saving.`,
+        full.id,
+        full.revision,
+      );
+      return;
+    }
+    populateSessionForm(full);
+    renderSessions();
   } catch (error) {
     banner(error.message, true);
   } finally {
-    button.disabled = false;
+    liveSyncInFlight = false;
+    if (pendingLiveSync && !isBusy()) {
+      scheduleLiveSync();
+    }
   }
-});
+}
+
+function scheduleLiveSync() {
+  if (isBusy() || liveSyncInFlight) {
+    pendingLiveSync = true;
+    return;
+  }
+  queueMicrotask(() => {
+    if (!isBusy() && !liveSyncInFlight) {
+      performLiveSync();
+    } else {
+      pendingLiveSync = true;
+    }
+  });
+}
 
 window.addEventListener('beforeunload', () => stopInstallPolling());
 
 host = connect(APP_ID, {
   onInit: () => refresh().catch((e) => banner(e.message, true)),
-  onState: () =>
-    refresh()
-      .then(async () => {
-        if (!selected?.id) return;
-        const updated = sessions.find((s) => s.id === selected.id);
-        if (!updated) return;
-        if (updated.revision === selected.revision) {
-          selected = { ...selected, status: updated.status };
-          return;
-        }
-        if (formDirty) {
-          selected = { ...selected, status: updated.status };
-          showConflictBanner(
-            `Session "${updated.name}" was updated elsewhere to rev ${updated.revision} (unsaved edits from rev ${selected.revision}). Click Reload Latest to refresh before saving.`,
-            updated.id,
-            updated.revision,
-          );
-          return;
-        }
-        try {
-          const full = (await api('session_get', { session_id: updated.id })).session;
-          if (formDirty) {
-            selected = { ...selected, status: full.status };
-            showConflictBanner(
-              `Session "${full.name}" was updated elsewhere to rev ${full.revision} (unsaved edits from rev ${selected.revision}). Click Reload Latest to refresh before saving.`,
-              full.id,
-              full.revision,
-            );
-            return;
-          }
-          populateSessionForm(full);
-          renderSessions();
-        } catch (error) {
-          banner(error.message, true);
-        }
-      })
-      .catch(() => {}),
+  onState: () => scheduleLiveSync(),
 });

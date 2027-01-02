@@ -1,13 +1,14 @@
-import hashlib, sqlite3, sys
+import hashlib
+import sqlite3
+import sys
 from pathlib import Path
-
-import unittest
-from contextlib import closing
 from tempfile import TemporaryDirectory
+import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-import main, runner  # noqa: E402
+import main  # noqa: E402
+import runner  # noqa: E402
 
 
 def make_environment(tmp_path):
@@ -60,11 +61,16 @@ def fake_runtime(app, test, code):
     (rt / "src" / "scripts" / "inference.py").write_text("")
     (rt / "src" / "models").mkdir()
     (rt / "src" / "models" / "w.bin").write_text("x")
-    test.enterContext(patch.object(runner, "build_cmd", lambda py, cfg, out, b, f: [sys.executable, "-c", code, str(out)]))
+    test.enterContext(
+        patch.object(runner, "build_cmd", lambda py, cfg, out, b, f: [sys.executable, "-c", code, str(out)])
+    )
     test.enterContext(patch.object(runner, "POLL", 0.05))
 
 
-OK_CODE = "import sys,pathlib;p=pathlib.Path(sys.argv[1]);p.mkdir(parents=True,exist_ok=True);(p/'a.mp4').write_bytes(b'vid')"
+OK_CODE = (
+    "import sys,pathlib;p=pathlib.Path(sys.argv[1]);"
+    "p.mkdir(parents=True,exist_ok=True);(p/'a.mp4').write_bytes(b'vid')"
+)
 
 
 def ready_session(env):
@@ -90,7 +96,7 @@ class BackendTests(unittest.TestCase):
         assert call(env, "session_get", {"session_id": r["session_id"]})["session"]["fps"] == 25
         assert call(env, "session_list")["sessions"][0]["status"] == "draft"
         rev, js = state_rev(env)
-        assert rev == 1 and '"talk"' in js
+        assert rev == 1 and js == "{}"
         assert save(env, session_id=r["session_id"], name="m")["revision"] == 2
         assert state_rev(env)[0] == 2
 

@@ -235,18 +235,24 @@ class RuntimeInstallerTests(unittest.TestCase):
         self.assertTrue(len(st["log_tail"]) > 0)
 
     def test_offline_worker_full_install_liveportrait_isolated_venv(self):
-        state, pip_calls = self._run_offline_worker_for("liveportrait", reuse_system_torch=False, cuda_torch_present=True)
+        state, pip_calls = self._run_offline_worker_for(
+            "liveportrait", reuse_system_torch=False, cuda_torch_present=True
+        )
         self.assertEqual(state["state"], "ready", state)
         self.assertFalse(state["reused_cuda_torch"])
 
-        pyvenv_cfg = (self.app / "data" / "runtime" / "liveportrait" / "venv" / "pyvenv.cfg").read_text(encoding="utf-8")
+        pyvenv_cfg = (
+            self.app / "data" / "runtime" / "liveportrait" / "venv" / "pyvenv.cfg"
+        ).read_text(encoding="utf-8")
         self.assertIn("include-system-site-packages = false", pyvenv_cfg)
 
         self.assertEqual(len(pip_calls), 1)
         self.assertIn("torch==2.1.2", pip_calls[0]["req_text"])
         self.assertIn("numpy==1.26.4", pip_calls[0]["req_text"])
 
-        receipt = json.loads((self.app / "data" / "runtime" / "liveportrait" / "install.json").read_text(encoding="utf-8"))
+        receipt = json.loads(
+            (self.app / "data" / "runtime" / "liveportrait" / "install.json").read_text(encoding="utf-8")
+        )
         self.assertEqual(receipt["entrypoint_path"], "data/runtime/liveportrait/repo/inference.py")
 
     def test_offline_worker_fails_when_entrypoint_missing(self):
@@ -313,7 +319,7 @@ class RuntimeInstallerTests(unittest.TestCase):
             self.skipTest("agent_rocko.rocko_apps_contracts not installed in this python")
         root = Path(__file__).resolve().parents[1]
         m = load_manifest_file(root / "rocko-app.json")
-        self.assertEqual(m.version, "0.3.4")
+        self.assertEqual(m.version, "0.3.5")
         self.assertEqual(len(m.tools), 13)
 
         # Validate live outputs against output_schema
@@ -521,8 +527,12 @@ class RuntimeInstallerTests(unittest.TestCase):
         sid = save(self.env, avatar_ref=avatar, audio_ref=audio)["session_id"]
 
         self.assertTrue(call(self.env, "preflight", {"session_id": sid, "engine": "musetalk"})["ready"])
-        self.assertTrue(call(self.env, "preflight", {"session_id": sid, "engine": "liveportrait", "driving_ref": driver})["ready"])
-        self.assertTrue(call(self.env, "preflight", {"session_id": sid, "engine": "combined", "driving_ref": driver})["ready"])
+        self.assertTrue(
+            call(self.env, "preflight", {"session_id": sid, "engine": "liveportrait", "driving_ref": driver})["ready"]
+        )
+        self.assertTrue(
+            call(self.env, "preflight", {"session_id": sid, "engine": "combined", "driving_ref": driver})["ready"]
+        )
 
         # Verify combined render executes Stage 1 in liveportrait venv/repo and Stage 2 in musetalk venv/repo
         spawned: list[tuple[list[str], str]] = []
@@ -575,7 +585,7 @@ class RuntimeInstallerTests(unittest.TestCase):
     def test_manifest_and_ui_have_v030_talking_engines_panel(self):
         root = Path(__file__).resolve().parents[1]
         manifest = json.loads((root / "rocko-app.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["version"], "0.3.4")
+        self.assertEqual(manifest["version"], "0.3.5")
         tool_names = {t["name"] for t in manifest["tools"]}
         self.assertTrue({"runtime_install", "runtime_install_status", "runtime_remove"}.issubset(tool_names))
         for t in manifest["tools"]:

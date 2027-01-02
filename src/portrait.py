@@ -6,7 +6,11 @@ from store import Fail, REF, inbox
 
 ENGINE = "liveportrait"
 STEPS = [
-    "Click Install LivePortrait in Talking Engines (or call runtime_install with accept_license=true) to clone KlingAIResearch/LivePortrait into data/runtime/liveportrait/repo and create data/runtime/liveportrait/venv.",
+    (
+        "Click Install LivePortrait in Talking Engines (or call runtime_install with accept_license=true) "
+        "to clone KlingAIResearch/LivePortrait into data/runtime/liveportrait/repo "
+        "and create data/runtime/liveportrait/venv."
+    ),
     "Stage the LivePortrait and InsightFace checkpoint files reported under missing inside pretrained_weights/.",
     "Legacy layout at data/runtime/liveportrait/inference.py with data/runtime/venv also remains supported.",
     "Use a still image and a driving video from data/inbox. Combined mode uses the session speech audio in MuseTalk.",
