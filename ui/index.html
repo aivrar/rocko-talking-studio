@@ -12,11 +12,14 @@
     <div id="shell-status" class="notice" hidden></div>
     <header class="bar">
       <strong>Rocko Talking Studio</strong>
-      <span class="pill">v0.3.5</span>
+      <span class="pill">v1.0.0</span>
       <span id="rt-pill" class="pill">Checking runtimes…</span>
+      <span id="gpu-pill" class="pill">GPUs: —</span>
       <button id="btn-refresh" class="btn" type="button">Refresh</button>
+      <button id="btn-scenes" class="btn" type="button">Multi-Speaker Scenes</button>
       <button id="btn-prep" class="btn" type="button">Audio &amp; Batch</button>
       <button id="btn-engines" class="btn" type="button">Talking Engines</button>
+      <button id="btn-packs" class="btn btn-primary" type="button">Pack Store</button>
       <button id="btn-runtime" class="btn" type="button">Runtime Setup</button>
     </header>
     <div id="banner" class="notice" hidden></div>
@@ -31,18 +34,192 @@
     <main class="grid">
       <section class="panel stack">
         <div class="row row-between">
-          <strong>Sessions</strong>
-          <button id="btn-new" class="btn" type="button">+ New</button>
+          <strong>Scenes</strong>
+          <button id="btn-scene-new" class="btn btn-sm" type="button">+ Scene</button>
+        </div>
+        <div id="scene-list" class="stack"></div>
+        <hr class="divider">
+        <div class="row row-between">
+          <strong>Speakers</strong>
+          <button id="btn-speaker-new" class="btn btn-sm" type="button">+ Speaker</button>
+        </div>
+        <div id="speaker-list" class="stack"></div>
+        <hr class="divider">
+        <div class="row row-between">
+          <strong>Legacy Sessions</strong>
+          <button id="btn-new" class="btn btn-sm" type="button">+ Session</button>
         </div>
         <div id="session-list" class="stack"></div>
         <hr class="divider">
-        <strong>Renders (VME Ready)</strong>
+        <strong>Renders (Bus &amp; VME Ready)</strong>
         <div id="render-list" class="stack"></div>
       </section>
 
       <div class="stack min-w-0">
+        <section id="multi-studio-panel" class="panel stack" aria-labelledby="multi-studio-heading">
+          <div class="row row-between">
+            <strong id="multi-studio-heading">Multi-Speaker Talking Studio</strong>
+            <div class="row">
+              <span id="scene-bus-pill" class="pill" hidden></span>
+              <span id="scene-quality-pill" class="pill">Unscored</span>
+              <button id="btn-send-video" class="btn btn-primary" type="button">Send to Video</button>
+            </div>
+          </div>
+
+          <div class="prep-grid">
+            <article class="prep-card">
+              <div class="row row-between">
+                <strong>Speaker Profile &amp; Voice Consent</strong>
+                <span id="spk-consent-pill" class="pill" data-tone="warn">No Clone Consent</span>
+              </div>
+              <div class="row">
+                <label class="field grow">Speaker Name
+                  <input id="spk-name" class="field" maxlength="80" placeholder="e.g. Maya (Host)">
+                </label>
+                <label class="field">BBox Shift
+                  <input id="spk-bbox" class="field num" type="number" min="-50" max="50" value="0">
+                </label>
+              </div>
+              <label class="field">Reference Portrait (sha256:…, rmm:…, or workspace relative path)
+                <input id="spk-portrait" class="field" maxlength="240" placeholder="Optional portrait image or video">
+              </label>
+              <div class="row">
+                <label class="field grow">Voice Engine
+                  <select id="spk-voice-engine" class="field">
+                    <option value="chatterbox">Core Chatterbox TTS</option>
+                    <option value="kokoro">Core Kokoro TTS</option>
+                    <option value="cosyvoice">CosyVoice Pack</option>
+                    <option value="f5-tts">F5-TTS Pack (CC-BY-NC)</option>
+                    <option value="xtts-v2">XTTS-v2 Pack (Non-Commercial)</option>
+                  </select>
+                </label>
+                <label class="field grow">Voice ID / Sample Ref
+                  <input id="spk-voice-id" class="field" maxlength="80" placeholder="e.g. host_warm">
+                </label>
+              </div>
+              <label class="engine-check">
+                <input id="spk-consent" type="checkbox">
+                <span>Recorded speaker voice-cloning consent verified (<code>consent_recorded: true</code> required before cloning)</span>
+              </label>
+              <label class="field">Consent Audit Note
+                <input id="spk-consent-note" class="field" maxlength="240" placeholder="e.g. Signed release on file">
+              </label>
+              <div class="row">
+                <button id="btn-spk-save" class="btn btn-primary" type="button">Save Speaker</button>
+                <button id="btn-spk-delete" class="btn btn-danger" type="button">Delete</button>
+              </div>
+            </article>
+
+            <article class="prep-card">
+              <div class="row row-between">
+                <strong>Scene Layout &amp; Render Controls</strong>
+                <span id="scn-rev-pill" class="pill">Draft</span>
+              </div>
+              <label class="field">Scene Title
+                <input id="scn-name" class="field" maxlength="120" placeholder="e.g. Two-Host Product Interview">
+              </label>
+              <div class="row">
+                <label class="field grow">Layout Picker
+                  <select id="scn-layout" class="field">
+                    <option value="single">Single Presenter</option>
+                    <option value="split">Split Screen (Side-by-Side)</option>
+                    <option value="pip">Picture-in-Picture (PiP)</option>
+                    <option value="over_shoulder">Over-the-Shoulder</option>
+                    <option value="cutaway">Cutaway + Presenter Inset</option>
+                  </select>
+                </label>
+                <label class="field grow">Engine
+                  <select id="scn-engine" class="field">
+                    <option value="auto">Auto (Compositor / Installed Pack)</option>
+                    <option value="compositor">Zero-Pack FFmpeg Compositor</option>
+                    <option value="musetalk">MuseTalk 1.5 (GPU)</option>
+                    <option value="liveportrait">LivePortrait (Non-Commercial)</option>
+                    <option value="hallo3">Hallo3 (24 GB+ GPU)</option>
+                  </select>
+                </label>
+              </div>
+              <div class="row">
+                <label class="field grow">Resolution
+                  <select id="scn-res" class="field">
+                    <option value="1280x720">1280 × 720 (HD 16:9)</option>
+                    <option value="1920x1080">1920 × 1080 (Full HD)</option>
+                    <option value="720x1280">720 × 1280 (Vertical 9:16)</option>
+                    <option value="640x360">640 × 360 (Fast Draft)</option>
+                  </select>
+                </label>
+                <label class="field grow">Frame Rate
+                  <select id="scn-fps" class="field">
+                    <option value="25/1">25 fps</option>
+                    <option value="24/1">24 fps</option>
+                    <option value="30000/1001">29.97 fps (NTSC)</option>
+                    <option value="30/1">30 fps</option>
+                  </select>
+                </label>
+              </div>
+              <div class="row">
+                <button id="btn-scn-save" class="btn btn-primary" type="button">Save Scene</button>
+                <button id="btn-scn-plan" class="btn" type="button">Plan Parallel Jobs</button>
+                <button id="btn-scn-render" class="btn btn-primary" type="button">Render Scene</button>
+                <button id="btn-scn-score" class="btn" type="button">Score Quality</button>
+              </div>
+              <div id="scn-render-summary" class="metric-grid" hidden></div>
+            </article>
+          </div>
+
+          <div class="prep-card stack">
+            <div class="row row-between">
+              <strong>Multi-Speaker Turn Timeline</strong>
+              <span id="turn-count-pill" class="pill">0 turns</span>
+            </div>
+            <div id="turn-timeline" class="stack"></div>
+            <hr class="divider">
+            <div class="row">
+              <label class="field grow">Speaker
+                <select id="trn-speaker" class="field"></select>
+              </label>
+              <label class="field">Layout Override
+                <select id="trn-layout" class="field">
+                  <option value="">Scene Default</option>
+                  <option value="single">Single</option>
+                  <option value="split">Split</option>
+                  <option value="pip">PiP</option>
+                  <option value="over_shoulder">Over-Shoulder</option>
+                  <option value="cutaway">Cutaway</option>
+                </select>
+              </label>
+              <label class="field">Duration (s)
+                <input id="trn-dur" class="field num" type="number" min="0" max="300" step="0.1" value="2.0">
+              </label>
+            </div>
+            <label class="field">Turn Dialogue Line
+              <textarea id="trn-text" class="field" rows="2" placeholder="Spoken dialogue for this turn…"></textarea>
+            </label>
+            <div class="row">
+              <label class="field grow">Audio Ref (optional — auto guide WAV if empty)
+                <input id="trn-audio" class="field" maxlength="240" placeholder="sha256:…, rmm:…, or workspace relative path">
+              </label>
+              <button id="btn-trn-guide" class="btn" type="button">Synthesize Guide WAV</button>
+              <button id="btn-trn-add" class="btn btn-primary" type="button">+ Add Turn</button>
+            </div>
+          </div>
+
+          <div id="quality-panel" class="prep-card stack" hidden>
+            <div class="row row-between">
+              <strong>7-Axis Talking Quality Scorecard</strong>
+              <div class="row">
+                <span id="qs-sync-pill" class="pill">SyncNet: —</span>
+                <span id="qs-id-pill" class="pill">ArcFace: —</span>
+                <span id="qs-verdict-pill" class="pill">—</span>
+              </div>
+            </div>
+            <div id="qs-metrics" class="metric-grid"></div>
+            <div id="qs-axes" class="stack"></div>
+            <div id="qs-defects" class="stack"></div>
+          </div>
+        </section>
+
         <section class="panel stack">
-          <strong>Portrait Session Editor</strong>
+          <strong>Portrait Session Editor (Single-Speaker Legacy Mode)</strong>
           <label class="field">Animation Engine
             <select id="s-engine" class="field">
               <option value="musetalk">MuseTalk Lip-Sync</option>
@@ -138,7 +315,7 @@
                 <span id="bp-count-pill" class="pill">0 saved plans</span>
               </div>
               <div class="engine-meta">
-                Parse multi-line scripts into ordered talking-head shots with WPM durations, emotion tags (<code>[happy]</code>, <code>[serious]</code>), and framing presets (<code>[closeup]</code>, <code>[medium_closeup]</code>).
+                Parse multi-line scripts into ordered talking-head shots with WPM durations, emotion tags, and framing presets — then convert directly to a Multi-Speaker Scene.
               </div>
               <div class="row">
                 <label class="field grow">Plan Name
@@ -166,7 +343,7 @@
                 </label>
               </div>
               <label class="field">Multi-Line Script (one shot per line)
-                <textarea id="bp-script" class="field" rows="4" placeholder="[warm] [medium_closeup] Welcome to Agent Rocko!&#10;[serious] [closeup] Every render stays local off C:."></textarea>
+                <textarea id="bp-script" class="field" rows="4" placeholder="HOST: [warm] Welcome to Rocko Talking Studio!&#10;GUEST: [curious] Every turn caches independently."></textarea>
               </label>
               <label class="engine-check">
                 <input id="bp-sync" type="checkbox">
@@ -175,6 +352,7 @@
               <div class="row">
                 <button id="btn-bp-create" class="btn btn-primary" type="button">Generate &amp; Save Plan</button>
                 <button id="btn-bp-copy-script" class="btn" type="button">Use Session Script</button>
+                <button id="btn-bp-to-scene" class="btn" type="button" hidden>Convert to Scene</button>
               </div>
               <div id="bp-summary" class="metric-grid" hidden></div>
               <div id="bp-table-wrap" class="table-wrap" hidden>
@@ -242,11 +420,11 @@
                   <span id="phase-liveportrait" class="pill">idle</span>
                 </div>
               </div>
-              <div id="repo-liveportrait" class="engine-meta">Repo: https://github.com/KlingAIResearch/LivePortrait.git · License: MIT (code) + upstream model weight terms</div>
+              <div id="repo-liveportrait" class="engine-meta">Repo: https://github.com/KlingAIResearch/LivePortrait.git · License: MIT (code) + InsightFace non-commercial weights</div>
               <div id="lic-text-liveportrait" class="engine-meta"></div>
               <label class="engine-check">
                 <input id="lic-liveportrait" type="checkbox">
-                <span>I accept the LivePortrait (MIT code + upstream model weight terms).</span>
+                <span>I accept the LivePortrait (MIT code + InsightFace non-commercial model weight terms).</span>
               </label>
               <label class="engine-check">
                 <input id="torch-liveportrait" type="checkbox" checked>
@@ -264,6 +442,17 @@
         </section>
       </div>
     </main>
+
+    <aside id="drawer-packs" class="drawer drawer-wide" hidden>
+      <div class="row row-between">
+        <strong>Talking Pack Store</strong>
+        <button id="close-packs" class="btn" type="button">Close</button>
+      </div>
+      <div class="engine-meta">
+        Optional GPU packs (Lip-Sync, Alignment, TTS, SyncNet &amp; ArcFace Critics). License badges and dynamic VRAM tiers are inspected offline.
+      </div>
+      <div id="pack-store-list" class="stack"></div>
+    </aside>
 
     <aside id="drawer-rt" class="drawer" hidden>
       <div class="row row-between">

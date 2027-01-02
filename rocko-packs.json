@@ -1,0 +1,260 @@
+{
+  "schema_version": 1,
+  "suite_id": "rocko-talking-studio-suite",
+  "host_app_id": "rocko-talking-studio",
+  "packs": [
+    {
+      "pack_id": "musetalk-1.5",
+      "app_id": "rocko-talking-studio-musetalk-1.5",
+      "protocol_version": 1,
+      "group": "lipsync",
+      "name": "MuseTalk 1.5 Lip-Sync",
+      "summary": "Real-time audio-driven lip-sync engine (TMElyralab/MuseTalk v1.5). MIT source code; stage upstream SD-VAE, Whisper, DWPose, FaceParse, and MuseTalk checkpoints.",
+      "license": "MIT",
+      "license_code": "MIT",
+      "license_weights": "MIT",
+      "license_review": "pending",
+      "output_use": "commercial",
+      "territory_excluded": [],
+      "tiers": ["8", "12", "16", "24", "48+"],
+      "size_mb": 4200,
+      "default_tool": "scene_render",
+      "provides": ["lipsync", "talking_head", "musetalk"],
+      "runtime": {
+        "mode": "isolated_venv",
+        "python_minor": 11,
+        "entrypoint": "scripts/inference.py",
+        "legacy_backend": "musetalk"
+      },
+      "source": {
+        "type": "operator_pin",
+        "repo_url": "https://github.com/TMElyralab/MuseTalk.git",
+        "notes": "Install via runtime_install (backend=musetalk) or supply verified pack archive pin."
+      },
+      "verify_files": ["*inference.py*", "*unet*.pth|*.bin|*.safetensors"]
+    },
+    {
+      "pack_id": "liveportrait",
+      "app_id": "rocko-talking-studio-liveportrait",
+      "protocol_version": 1,
+      "group": "expression",
+      "name": "LivePortrait Expression & Retargeting",
+      "summary": "Expressive portrait animation, gaze, blink, and head-pose retargeting. MIT code; bundled InsightFace model weights are non-commercial.",
+      "license": "MIT / InsightFace-Non-Commercial",
+      "license_code": "MIT",
+      "license_weights": "InsightFace-Non-Commercial",
+      "license_review": "pending",
+      "output_use": "noncommercial",
+      "territory_excluded": [],
+      "tiers": ["8", "12", "16", "24", "48+"],
+      "size_mb": 2800,
+      "default_tool": "portrait_animate",
+      "provides": ["portrait_expression", "retargeting", "liveportrait"],
+      "runtime": {
+        "mode": "isolated_venv",
+        "python_minor": 11,
+        "entrypoint": "inference.py",
+        "legacy_backend": "liveportrait"
+      },
+      "source": {
+        "type": "operator_pin",
+        "repo_url": "https://github.com/KlingAIResearch/LivePortrait.git",
+        "notes": "MIT source code; InsightFace weights restrict outputs to non-commercial use."
+      },
+      "verify_files": ["*inference.py*", "*.pth|*.onnx"]
+    },
+    {
+      "pack_id": "hallo3",
+      "app_id": "rocko-talking-studio-hallo3",
+      "protocol_version": 1,
+      "group": "lipsync",
+      "name": "Hallo3 Cinematic Portrait",
+      "summary": "High-fidelity diffusion talking-portrait generator for 24 GB+ VRAM tiers. Review upstream model license terms before production use.",
+      "license": "UNVERIFIED",
+      "license_code": "UNVERIFIED",
+      "license_weights": "UNVERIFIED",
+      "license_review": "pending",
+      "output_use": "unknown",
+      "territory_excluded": [],
+      "tiers": ["24", "48+"],
+      "size_mb": 18500,
+      "default_tool": "scene_render",
+      "provides": ["lipsync", "full_portrait_animation", "hallo3"],
+      "runtime": {
+        "mode": "shared_env",
+        "python_minor": 14,
+        "entrypoint": "scripts/inference.py"
+      },
+      "source": {
+        "type": "operator_pin",
+        "notes": "Requires 24 GB+ VRAM tier and per-model license verification."
+      },
+      "verify_files": ["*.safetensors|*.pth|*.json"]
+    },
+    {
+      "pack_id": "whisperx",
+      "app_id": "rocko-talking-studio-whisperx",
+      "protocol_version": 1,
+      "group": "alignment",
+      "name": "WhisperX Word-Level Alignment",
+      "summary": "BSD-2-Clause forced alignment for accurate word timestamps, captions, and Media Bus markers. Optional pyannote speaker diarization weights are gated.",
+      "license": "BSD-2-Clause",
+      "license_code": "BSD-2-Clause",
+      "license_weights": "MIT",
+      "license_review": "pending",
+      "output_use": "commercial",
+      "territory_excluded": [],
+      "tiers": ["cpu", "8", "12", "16", "24", "48+"],
+      "size_mb": 1900,
+      "default_tool": "scene_render",
+      "provides": ["word_alignment", "forced_alignment", "captions"],
+      "runtime": {
+        "mode": "shared_env",
+        "python_minor": 14,
+        "gated_optional_components": ["pyannote/speaker-diarization"]
+      },
+      "source": {
+        "type": "operator_pin",
+        "notes": "BSD-2-Clause alignment engine; speaker diarization model requires gated Hugging Face token."
+      },
+      "verify_files": ["*.bin|*.safetensors|*.json"]
+    },
+    {
+      "pack_id": "cosyvoice",
+      "app_id": "rocko-talking-studio-cosyvoice",
+      "protocol_version": 1,
+      "group": "tts",
+      "name": "CosyVoice Neural TTS",
+      "summary": "Expressive neural TTS and voice cloning (requires recorded speaker consent). Reported Apache-2.0 with conflicting model-card notes — review before commercial output.",
+      "license": "UNVERIFIED",
+      "license_code": "Apache-2.0",
+      "license_weights": "UNVERIFIED",
+      "license_review": "pending",
+      "output_use": "unknown",
+      "territory_excluded": [],
+      "tiers": ["8", "12", "16", "24", "48+"],
+      "size_mb": 3200,
+      "default_tool": "voice_generate",
+      "provides": ["tts", "voice_cloning"],
+      "runtime": {
+        "mode": "shared_env",
+        "python_minor": 14
+      },
+      "source": {
+        "type": "operator_pin",
+        "notes": "Reported Apache-2.0 with a conflicting model-card note; verify weights license before commercial release."
+      },
+      "verify_files": ["*.pt|*.safetensors|*.yaml|*.json"]
+    },
+    {
+      "pack_id": "f5-tts",
+      "app_id": "rocko-talking-studio-f5-tts",
+      "protocol_version": 1,
+      "group": "tts",
+      "name": "F5-TTS Voice Synthesis",
+      "summary": "Flow-matching TTS and voice cloning (requires recorded speaker consent). MIT source code; pretrained weights are CC-BY-NC (non-commercial output).",
+      "license": "MIT / CC-BY-NC-4.0",
+      "license_code": "MIT",
+      "license_weights": "CC-BY-NC-4.0",
+      "license_review": "pending",
+      "output_use": "noncommercial",
+      "territory_excluded": [],
+      "tiers": ["8", "12", "16", "24", "48+"],
+      "size_mb": 2400,
+      "default_tool": "voice_generate",
+      "provides": ["tts", "voice_cloning"],
+      "runtime": {
+        "mode": "shared_env",
+        "python_minor": 14
+      },
+      "source": {
+        "type": "operator_pin",
+        "notes": "MIT code with CC-BY-NC pretrained weights; marks downstream Media Bus manifests non-commercial."
+      },
+      "verify_files": ["*.safetensors|*.pt|*.txt"]
+    },
+    {
+      "pack_id": "xtts-v2",
+      "app_id": "rocko-talking-studio-xtts-v2",
+      "protocol_version": 1,
+      "group": "tts",
+      "name": "XTTS-v2 Multilingual Voice",
+      "summary": "Multilingual TTS and voice cloning (requires recorded speaker consent). Coqui Public Model License — strictly non-commercial.",
+      "license": "Coqui-Non-Commercial",
+      "license_code": "Coqui-Non-Commercial",
+      "license_weights": "Coqui-Non-Commercial",
+      "license_review": "pending",
+      "output_use": "noncommercial",
+      "territory_excluded": [],
+      "tiers": ["8", "12", "16", "24", "48+"],
+      "size_mb": 2100,
+      "default_tool": "voice_generate",
+      "provides": ["tts", "voice_cloning", "multilingual_tts"],
+      "runtime": {
+        "mode": "shared_env",
+        "python_minor": 14
+      },
+      "source": {
+        "type": "operator_pin",
+        "notes": "Coqui non-commercial license; marks downstream Media Bus manifests non-commercial."
+      },
+      "verify_files": ["*.pth|*.json|*.wav"]
+    },
+    {
+      "pack_id": "critic-sync",
+      "app_id": "rocko-talking-studio-critic-sync",
+      "protocol_version": 1,
+      "group": "critic",
+      "name": "SyncNet Lip-Sync Critic",
+      "summary": "Neural lip-sync offset (frames) and confidence critic for Axis 5 quality scoring. Upstream SyncNet license requires review.",
+      "license": "UNVERIFIED",
+      "license_code": "UNVERIFIED",
+      "license_weights": "UNVERIFIED",
+      "license_review": "pending",
+      "output_use": "unknown",
+      "territory_excluded": [],
+      "tiers": ["8", "12", "16", "24", "48+"],
+      "size_mb": 650,
+      "default_tool": "quality_score",
+      "provides": ["critic_sync", "syncnet"],
+      "runtime": {
+        "mode": "shared_env",
+        "python_minor": 14,
+        "hook_script": "score_sync.py"
+      },
+      "source": {
+        "type": "operator_pin",
+        "notes": "SyncNet license review pending; integrates into quality_score Axis 5."
+      },
+      "verify_files": ["*.pth|*.pt|*.py|*.json"]
+    },
+    {
+      "pack_id": "critic-identity",
+      "app_id": "rocko-talking-studio-critic-identity",
+      "protocol_version": 1,
+      "group": "critic",
+      "name": "ArcFace Identity Critic",
+      "summary": "InsightFace ArcFace facial identity similarity critic for Axis 7 quality scoring. InsightFace pretrained weights are non-commercial.",
+      "license": "MIT / InsightFace-Non-Commercial",
+      "license_code": "MIT",
+      "license_weights": "InsightFace-Non-Commercial",
+      "license_review": "pending",
+      "output_use": "noncommercial",
+      "territory_excluded": [],
+      "tiers": ["8", "12", "16", "24", "48+"],
+      "size_mb": 520,
+      "default_tool": "quality_score",
+      "provides": ["critic_identity", "arcface"],
+      "runtime": {
+        "mode": "shared_env",
+        "python_minor": 14,
+        "hook_script": "score_identity.py"
+      },
+      "source": {
+        "type": "operator_pin",
+        "notes": "InsightFace ArcFace weights are non-commercial; integrates into quality_score Axis 7."
+      },
+      "verify_files": ["*.onnx|*.pth|*.py|*.json"]
+    }
+  ]
+}

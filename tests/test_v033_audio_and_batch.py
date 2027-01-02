@@ -505,8 +505,8 @@ $('bp-fps').value = '30';
         self.assertLess(manifest_path.stat().st_size, 65_536)
         raw_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         self.assertEqual(raw_manifest["app_id"], "rocko-talking-studio")
-        self.assertEqual(raw_manifest["version"], "0.3.5")
-        self.assertEqual(len(raw_manifest["tools"]), 13)
+        self.assertEqual(raw_manifest["version"], "1.0.0")
+        self.assertEqual(len(raw_manifest["tools"]), 22)
         self.assertIn("workspace.read", raw_manifest["permissions"])
 
         try:
@@ -530,8 +530,8 @@ $('bp-fps').value = '30';
             return
 
         m = load_manifest_file(manifest_path, expected_app_id="rocko-talking-studio")
-        self.assertEqual(m.version, "0.3.5")
-        self.assertEqual(len(m.tools), 13)
+        self.assertEqual(m.version, "1.0.0")
+        self.assertEqual(len(m.tools), 22)
         self.assertIn("workspace.read", m.permissions)
 
         ai_tool = m.tool_by_name("audio_inspect")

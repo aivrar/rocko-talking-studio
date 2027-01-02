@@ -260,7 +260,7 @@ class Wave4TalkingFixesTests(unittest.TestCase):
     # ------------------------------------------------------------------
     def test_ui_dirty_conflict_guard_and_version_032(self) -> None:
         manifest = json.loads((APP_ROOT / "rocko-app.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["version"], "0.3.5")
+        self.assertEqual(manifest["version"], "1.0.0")
 
         html = (APP_ROOT / "ui" / "index.html").read_text(encoding="utf-8")
         app_js = (APP_ROOT / "ui" / "app.js").read_text(encoding="utf-8")

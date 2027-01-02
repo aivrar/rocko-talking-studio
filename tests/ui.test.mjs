@@ -14,14 +14,15 @@ const BRIDGE_JS_PATH = path.join(APP_ROOT, 'ui', 'bridge.js');
 
 test('rocko-app.json meets schema, size, version, and dependency caps', () => {
   const stat = fs.statSync(MANIFEST_PATH);
-  assert.ok(stat.size <= 65_536, `rocko-app.json exceeds 64 KiB cap: ${stat.size}`);
+  assert.ok(stat.size <= 60_000, `rocko-app.json exceeds 60 KB cap: ${stat.size}`);
 
   const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8'));
   assert.equal(manifest.app_id, 'rocko-talking-studio');
-  assert.equal(manifest.version, '0.3.5');
+  assert.equal(manifest.version, '1.0.0');
   assert.deepEqual(manifest.python.requirements, []);
+  assert.equal(manifest.resources.gpu, false);
   assert.equal(manifest.ui.entrypoint, 'ui/index.html');
-  assert.equal(manifest.tools.length, 13);
+  assert.equal(manifest.tools.length, 22);
 
   const names = new Set(manifest.tools.map((t) => t.name));
   for (const required of [
@@ -29,6 +30,8 @@ test('rocko-app.json meets schema, size, version, and dependency caps', () => {
     'lipsync_render', 'render_list', 'runtime_status', 'portrait_animate',
     'runtime_install', 'runtime_install_status', 'runtime_remove',
     'audio_inspect', 'batch_plan',
+    'speaker_manage', 'scene_manage', 'voice_generate', 'scene_render',
+    'quality_score', 'send_to_video', 'pack_list', 'pack_manage', 'media_bus',
   ]) {
     assert.ok(names.has(required), `Missing tool: ${required}`);
   }
@@ -44,7 +47,12 @@ test('ui/index.html enforces strict CSP with zero inline handlers, styles, or CD
   assert.match(html, /base-uri\s+'none'/i);
   assert.match(html, /form-action\s+'none'/i);
   assert.match(html, /object-src\s+'none'/i);
-  assert.match(html, /<span class="pill">v0\.3\.5<\/span>/);
+  assert.match(html, /<span class="pill">v1\.0\.0<\/span>/);
+  assert.match(html, /id="multi-studio-panel"/);
+  assert.match(html, /id="drawer-packs"/);
+  assert.match(html, /id="btn-send-video"/);
+  assert.match(html, /id="scn-layout"/);
+  assert.match(html, /id="spk-consent"/);
 
   // Zero inline <style> blocks or style="" attributes
   assert.doesNotMatch(html, /<style\b/i);
@@ -91,6 +99,13 @@ test('ui/app.js wires coalesced read-only host live sync and dirty conflict guar
     'clearConflictBanner',
     'populateSessionForm',
     'reloadSelectedSession',
+    'document.hasFocus',
+    'isFocusInEditor',
+    'send_to_video',
+    'scene_render',
+    'speaker_manage',
+    'quality_score',
+    'pack_list',
   ]) {
     assert.ok(appJs.includes(token), `Missing live-sync token in ui/app.js: ${token}`);
   }
@@ -101,7 +116,10 @@ test('ui/app.js wires coalesced read-only host live sync and dirty conflict guar
   const end = appJs.indexOf('function scheduleLiveSync()', start);
   assert.ok(end > start);
   const body = appJs.slice(start, end);
-  for (const mutator of ['session_save', 'lipsync_render', 'portrait_animate', 'runtime_install', 'runtime_remove', 'batch_plan']) {
+  for (const mutator of [
+    'session_save', 'lipsync_render', 'portrait_animate', 'runtime_install',
+    'runtime_remove', 'batch_plan', 'scene_render', 'send_to_video', 'voice_generate', 'pack_manage',
+  ]) {
     assert.ok(!body.includes(mutator), `performLiveSync must stay read-only, found: ${mutator}`);
   }
 });

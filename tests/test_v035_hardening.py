@@ -144,7 +144,7 @@ class V035HardeningTests(unittest.TestCase):
         def assert_bumped(prev_rev: int) -> int:
             js, rev, ts, k, aid, lbl, t = self._read_host_row()
             self.assertGreater(rev, prev_rev)
-            self.assertGreater(ts, base_ts)
+            self.assertEqual(ts, base_ts)
             self.assertEqual(js, base_json)
             self.assertEqual((k, aid, lbl, t), (kind, actor_id, label, tool_name))
             return rev

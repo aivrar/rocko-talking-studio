@@ -139,7 +139,7 @@ def media(app: Path, ref: str, label: str, extensions=()):
     return path, None
 
 
-def render(app, avatar, driving, motion, rid, gpu_device, progress, timeout=3500):
+def render(app, avatar, driving, motion, rid, gpu_device, progress, timeout=3500, *, gpu_uuid=None):
     app = runner.local_path(app)
     py, missing = runtime(app)
     if missing:
@@ -158,7 +158,9 @@ def render(app, avatar, driving, motion, rid, gpu_device, progress, timeout=3500
     if motion["lip_retargeting"]:
         cmd.append("--flag-lip-retargeting")
 
-    runner.run_engine(app, cmd, source, rid + "-liveportrait", gpu_device, progress, "LivePortrait", timeout)
+    runner.run_engine(
+        app, cmd, source, rid + "-liveportrait", gpu_device, progress, "LivePortrait", timeout, gpu_uuid=gpu_uuid
+    )
     # LivePortrait also writes a side-by-side comparison. The composed video is
     # the only stage output sent to MuseTalk or published.
     video = out / f"{avatar.stem}--{driving.stem}.mp4"

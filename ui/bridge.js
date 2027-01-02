@@ -115,6 +115,9 @@ export function connect(
         continue;
       }
       const isRender = entry.tool === 'lipsync_render'
+        || entry.tool === 'scene_render'
+        || entry.tool === 'quality_score'
+        || entry.tool === 'send_to_video'
         || (entry.tool === 'portrait_animate' && entry.invokeArguments.mode === 'render');
       const timer = setTimeout(() => {
         const active = inFlight.get(requestId);

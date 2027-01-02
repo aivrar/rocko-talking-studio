@@ -3,6 +3,9 @@ import { connect } from './bridge.js';
 const APP_ID = 'rocko-talking-studio';
 const BACKENDS = ['musetalk', 'liveportrait'];
 const SESSION_FIELD_IDS = ['s-name', 's-avatar', 's-audio', 's-script', 's-bbox', 's-fps'];
+const SPEAKER_FIELD_IDS = ['spk-name', 'spk-bbox', 'spk-portrait', 'spk-voice-engine', 'spk-voice-id', 'spk-consent', 'spk-consent-note'];
+const SCENE_FIELD_IDS = ['scn-name', 'scn-layout', 'scn-engine', 'scn-res', 'scn-fps'];
+const EDITOR_INPUT_SELECTOR = 'input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="range"]),textarea,select';
 const POLL_INTERVAL_MS = 1500;
 const $ = (id) => document.getElementById(id);
 
@@ -10,9 +13,17 @@ let host = null;
 let sessions = [];
 let renders = [];
 let batchPlans = [];
+let speakers = [];
+let sceneList = [];
+let packCatalog = { packs: [], gpus: [], engines: {} };
 let activeBatchPlan = null;
 let selected = null;
+let selectedSpeaker = null;
+let selectedScene = null;
+let lastQualityReport = null;
 let formDirty = false;
+let speakerDirty = false;
+let sceneDirty = false;
 let remoteConflict = null;
 let runtime;
 let installStatuses = {};
@@ -24,6 +35,14 @@ let busyCount = 0;
 
 function isBusy() {
   return busyCount > 0;
+}
+
+function isFocusInEditor() {
+  const active = document.activeElement;
+  if (!active || (typeof document.hasFocus === 'function' && !document.hasFocus())) {
+    return false;
+  }
+  return Boolean(active.matches?.(EDITOR_INPUT_SELECTOR));
 }
 
 async function runBusy(fn) {
@@ -112,33 +131,71 @@ async function api(tool, args = {}) {
   return res;
 }
 
-async function readBatchPlans() {
+async function readPaged(tool, argsBase, key) {
   const items = [];
   let offset = 0;
   do {
-    const page = await api('batch_plan', { action: 'list', offset });
-    items.push(...(page.plans || []));
+    const page = await api(tool, { ...argsBase, offset });
+    items.push(...(page[key] || []));
     offset = page.next_offset;
   } while (offset !== undefined);
   return items;
 }
 
+async function readList(tool, key) {
+  return readPaged(tool, {}, key);
+}
+
+async function readBatchPlans() {
+  return readPaged('batch_plan', { action: 'list' }, 'plans');
+}
+
+async function readSpeakers() {
+  return readPaged('speaker_manage', { action: 'list' }, 'speakers');
+}
+
+async function readScenes() {
+  return readPaged('scene_manage', { action: 'list' }, 'scenes');
+}
+
 async function refresh() {
-  const [sess, rend, rt, inst, plans] = await Promise.all([
+  const [sess, rend, rt, inst, plans, spks, scns, packs] = await Promise.all([
     readList('session_list', 'sessions'),
     readList('render_list', 'renders'),
     api('runtime_status'),
     api('runtime_install_status', { backend: 'all' }),
-    readBatchPlans().catch(() => []),
+    readBatchPlans().catch((err) => { banner(err.message, true); return batchPlans; }),
+    readSpeakers().catch((err) => { banner(err.message, true); return speakers; }),
+    readScenes().catch((err) => { banner(err.message, true); return sceneList; }),
+    api('pack_list', {}).catch((err) => { banner(err.message, true); return packCatalog; }),
   ]);
   sessions = sess;
   renders = rend;
   runtime = rt;
   installStatuses = inst.backends || {};
   batchPlans = plans;
+  speakers = spks;
+  sceneList = scns;
+  packCatalog = packs;
+
+  const gpuPill = $('gpu-pill');
+  if (gpuPill) {
+    const gpus = packCatalog.gpus || [];
+    const tierLabel = gpus.length
+      ? (gpus[0].tier === 'cpu' ? 'CPU tier' : `${gpus[0].tier}GB tier`)
+      : '';
+    gpuPill.textContent = gpus.length
+      ? `${gpus.length} GPU${gpus.length > 1 ? 's' : ''} · ${tierLabel}`
+      : 'CPU Compositor Ready';
+    gpuPill.dataset.tone = gpus.length ? 'ok' : '';
+  }
+
   syncEngine();
   renderRt(runtime);
   renderEngines();
+  renderSpeakers();
+  renderSceneList();
+  renderPackStore();
   renderSessions();
   renderRenders();
   renderBatchPlanList();
@@ -183,19 +240,13 @@ function syncInstallPolling() {
   }
 }
 
-async function readList(tool, key) {
-  const items = [];
-  let offset = 0;
-  do {
-    const page = await api(tool, { offset });
-    items.push(...page[key]);
-    offset = page.next_offset;
-  } while (offset !== undefined);
-  return items;
-}
-
 const engineNames = {
-  musetalk: 'MuseTalk', liveportrait: 'LivePortrait', combined: 'Combined',
+  musetalk: 'MuseTalk',
+  liveportrait: 'LivePortrait',
+  combined: 'Combined',
+  compositor: 'FFmpeg Compositor',
+  hallo3: 'Hallo3',
+  auto: 'Auto',
 };
 
 const stateLabels = {
@@ -206,17 +257,23 @@ const stateLabels = {
 };
 
 function stateTone(state) {
-  if (state === 'ready') return 'ok';
+  if (state === 'ready' || state === 'installed') return 'ok';
   if (state === 'installing') return 'busy';
   if (state === 'failed') return 'danger';
   return '';
 }
 
 function verdictTone(verdict) {
-  if (verdict === 'ready') return 'ok';
-  if (verdict === 'warning') return 'warn';
-  if (verdict === 'fail') return 'danger';
+  if (verdict === 'ready' || verdict === 'pass' || verdict === 'technical_pass') return 'ok';
+  if (verdict === 'warning' || verdict === 'repair' || verdict === 'incomplete') return 'warn';
+  if (verdict === 'fail' || verdict === 'reject') return 'danger';
   return '';
+}
+
+function outputUseTone(use) {
+  if (use === 'commercial') return 'ok';
+  if (use === 'noncommercial' || use === 'research') return 'warn';
+  return 'danger';
 }
 
 function syncEngine(clear = false) {
@@ -228,13 +285,14 @@ function syncEngine(clear = false) {
   }
   if (runtime) {
     const ready = {
-      musetalk: runtime.ready, liveportrait: runtime.liveportrait?.ready,
+      musetalk: runtime.ready,
+      liveportrait: runtime.liveportrait?.ready,
       combined: runtime.ready && runtime.liveportrait?.ready,
     };
     const instBusy = BACKENDS.some((b) => installStatuses[b]?.state === 'installing');
     $('rt-pill').textContent = instBusy
       ? 'Installing Engine…'
-      : engineNames[engine] + (ready[engine] ? ': Ready' : ': Setup Required');
+      : engineNames[engine] + (ready[engine] ? ': Ready' : ': Compositor Ready');
   }
   if (clear) $('issues').replaceChildren();
 }
@@ -251,6 +309,467 @@ function makeMetricCard(label, value) {
   card.append(lbl, val);
   return card;
 }
+
+// ---------------------------------------------------------------------------
+// Multi-Speaker Cards, Scene Editor, Turn Timeline, Retake & Send to Video
+// ---------------------------------------------------------------------------
+
+function populateSpeakerForm(spk) {
+  selectedSpeaker = spk;
+  $('spk-name').value = spk ? spk.name : '';
+  $('spk-bbox').value = String(spk ? (spk.bbox_shift ?? 0) : 0);
+  $('spk-portrait').value = spk ? (spk.portrait_ref || spk.portrait_bus_ref || '') : '';
+  const vp = spk?.voice_profile || {};
+  $('spk-voice-engine').value = vp.engine || 'chatterbox';
+  $('spk-voice-id').value = vp.voice_id || vp.sample_ref || '';
+  const consent = Boolean(spk?.consent_recorded);
+  $('spk-consent').checked = consent;
+  $('spk-consent-note').value = spk?.consent_note || '';
+  const pill = $('spk-consent-pill');
+  if (pill) {
+    pill.textContent = consent ? 'Consent Recorded' : 'No Clone Consent';
+    pill.dataset.tone = consent ? 'ok' : 'warn';
+  }
+  speakerDirty = false;
+}
+
+function renderSpeakers() {
+  const box = $('speaker-list');
+  const select = $('trn-speaker');
+  if (box) {
+    box.replaceChildren();
+    if (!speakers.length) {
+      const empty = document.createElement('div');
+      empty.className = 'muted-empty';
+      empty.textContent = 'No speakers yet. Register speakers with portrait & consent.';
+      box.append(empty);
+    } else {
+      for (const spk of speakers) {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'btn item' + (selectedSpeaker?.speaker_id === spk.speaker_id ? ' selected' : '');
+        const left = document.createElement('div');
+        left.className = 'stack min-w-0';
+        const nm = document.createElement('strong');
+        nm.textContent = spk.name;
+        const sub = document.createElement('span');
+        sub.className = 'engine-meta';
+        sub.textContent = spk.portrait_ref || spk.portrait_bus_ref ? 'Portrait linked' : 'Auto studio card';
+        left.append(nm, sub);
+        const badge = document.createElement('span');
+        badge.className = 'pill';
+        badge.dataset.tone = spk.consent_recorded ? 'ok' : 'warn';
+        badge.textContent = spk.consent_recorded ? 'Consent OK' : 'No Clone';
+        row.append(left, badge);
+        row.addEventListener('click', () => {
+          populateSpeakerForm(spk);
+          renderSpeakers();
+        });
+        box.append(row);
+      }
+    }
+  }
+
+  if (select) {
+    const prev = select.value;
+    select.replaceChildren();
+    if (!speakers.length) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = '(Register a speaker first)';
+      select.append(opt);
+    } else {
+      for (const spk of speakers) {
+        const opt = document.createElement('option');
+        opt.value = spk.speaker_id;
+        opt.textContent = spk.name + (spk.consent_recorded ? ' [Consent OK]' : '');
+        select.append(opt);
+      }
+      if (speakers.some((s) => s.speaker_id === prev)) {
+        select.value = prev;
+      }
+    }
+  }
+}
+
+function populateSceneForm(scene) {
+  selectedScene = scene;
+  $('scn-name').value = scene ? scene.name : '';
+  $('scn-layout').value = scene ? scene.layout : 'split';
+  $('scn-engine').value = scene ? scene.engine : 'auto';
+  const resVal = scene ? `${scene.width}x${scene.height}` : '1280x720';
+  if ([...$('scn-res').options].some((o) => o.value === resVal)) {
+    $('scn-res').value = resVal;
+  }
+  const fpsVal = scene ? `${scene.fps_num}/${scene.fps_den}` : '25/1';
+  if ([...$('scn-fps').options].some((o) => o.value === fpsVal)) {
+    $('scn-fps').value = fpsVal;
+  }
+  $('scn-rev-pill').textContent = scene ? `rev ${scene.revision} · ${scene.layout}` : 'New Draft';
+
+  const busPill = $('scene-bus-pill');
+  if (busPill) {
+    if (scene?.last_bus_ref) {
+      busPill.textContent = `Bus: ${scene.last_bus_ref.slice(0, 18)}…`;
+      busPill.dataset.tone = 'ok';
+      busPill.hidden = false;
+    } else {
+      busPill.hidden = true;
+    }
+  }
+
+  const qPill = $('scene-quality-pill');
+  if (qPill) {
+    const lq = scene?.last_quality;
+    if (lq?.verdict) {
+      qPill.textContent = `${lq.verdict} (${Number(lq.score || 0).toFixed(2)})`;
+      qPill.dataset.tone = verdictTone(lq.verdict);
+    } else {
+      qPill.textContent = 'Unscored';
+      delete qPill.dataset.tone;
+    }
+  }
+
+  renderTurnTimeline(scene);
+  sceneDirty = false;
+}
+
+function renderSceneList() {
+  const box = $('scene-list');
+  if (!box) return;
+  box.replaceChildren();
+  if (!sceneList.length) {
+    const empty = document.createElement('div');
+    empty.className = 'muted-empty';
+    empty.textContent = 'No scenes yet. Create one or convert a Batch Plan.';
+    box.append(empty);
+    return;
+  }
+  for (const s of sceneList) {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'btn item' + (selectedScene?.scene_id === s.scene_id ? ' selected' : '');
+    const left = document.createElement('div');
+    left.className = 'stack min-w-0';
+    const title = document.createElement('strong');
+    title.textContent = s.name;
+    const meta = document.createElement('span');
+    meta.className = 'engine-meta num';
+    meta.textContent = `${s.layout} · ${s.turn_count} turns · ${Number(s.total_duration_s).toFixed(1)}s`;
+    left.append(title, meta);
+    const pill = document.createElement('span');
+    pill.className = 'pill';
+    pill.textContent = `r${s.revision}`;
+    if (s.last_quality_verdict) pill.dataset.tone = verdictTone(s.last_quality_verdict);
+    row.append(left, pill);
+    row.addEventListener('click', async () => {
+      try {
+        const res = await api('scene_manage', { action: 'get', scene_id: s.scene_id });
+        populateSceneForm(res.scene);
+        renderSceneList();
+      } catch (error) {
+        banner(error.message, true);
+      }
+    });
+    box.append(row);
+  }
+}
+
+function renderTurnTimeline(scene) {
+  const box = $('turn-timeline');
+  const countPill = $('turn-count-pill');
+  if (!box) return;
+  const turns = scene?.turns || [];
+  const renderedByTurn = new Map((scene?.last_render?.turns || []).map((t) => [t.turn_id, t]));
+  const maxDur = Math.max(1.0, ...turns.map((t) => Number(t.duration_s || 1.5)));
+  if (countPill) {
+    countPill.textContent = `${turns.length} turn${turns.length === 1 ? '' : 's'}`;
+  }
+  box.replaceChildren();
+  if (!turns.length) {
+    const empty = document.createElement('div');
+    empty.className = 'muted-empty';
+    empty.textContent = 'Add turns below to build a multi-speaker dialogue timeline.';
+    box.append(empty);
+    return;
+  }
+
+  for (let i = 0; i < turns.length; i += 1) {
+    const t = turns[i];
+    const rInfo = renderedByTurn.get(t.turn_id);
+    const spk = speakers.find((s) => s.speaker_id === t.speaker_id);
+    const card = document.createElement('article');
+    card.className = 'turn-card';
+
+    const hdr = document.createElement('div');
+    hdr.className = 'row row-between';
+    const title = document.createElement('strong');
+    title.textContent = `#${i + 1} · ${spk?.name || t.speaker_name || t.speaker_id || 'Speaker'}`;
+    const badges = document.createElement('div');
+    badges.className = 'row';
+
+    const durPill = document.createElement('span');
+    durPill.className = 'pill num';
+    durPill.textContent = `${Number(rInfo?.duration_s ?? t.duration_s ?? 0).toFixed(2)}s · ${t.layout_override || scene.layout}`;
+    badges.append(durPill);
+
+    const cachePill = document.createElement('span');
+    cachePill.className = 'pill';
+    cachePill.textContent = rInfo ? (rInfo.cache_hit ? 'Cache Hit' : 'Rendered') : 'Pending';
+    if (rInfo) cachePill.dataset.tone = 'ok';
+    badges.append(cachePill);
+
+    if (rInfo?.output_use) {
+      const licPill = document.createElement('span');
+      licPill.className = 'pill';
+      licPill.textContent = rInfo.output_use;
+      licPill.dataset.tone = outputUseTone(rInfo.output_use);
+      badges.append(licPill);
+    }
+
+    hdr.append(title, badges);
+
+    const line = document.createElement('div');
+    line.className = 'engine-meta';
+    line.textContent = t.text || '(No dialogue text)';
+
+    const meter = document.createElement('meter');
+    meter.className = 'turn-meter';
+    meter.min = 0;
+    meter.max = maxDur;
+    meter.value = Number(rInfo?.duration_s ?? t.duration_s ?? 1.0);
+
+    const actions = document.createElement('div');
+    actions.className = 'row';
+
+    const retakeBtn = document.createElement('button');
+    retakeBtn.type = 'button';
+    retakeBtn.className = 'btn btn-sm';
+    retakeBtn.textContent = 'Retake Turn';
+    retakeBtn.addEventListener('click', () => handleRetakeTurn(scene.scene_id, t.turn_id));
+
+    const scoreBtn = document.createElement('button');
+    scoreBtn.type = 'button';
+    scoreBtn.className = 'btn btn-sm';
+    scoreBtn.textContent = 'Score Turn';
+    scoreBtn.disabled = !rInfo;
+    scoreBtn.addEventListener('click', () => handleQualityScore(scene.scene_id, t.turn_id));
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'btn btn-sm btn-danger';
+    delBtn.textContent = 'Remove';
+    delBtn.addEventListener('click', async () => {
+      await runBusy(async () => {
+        try {
+          const res = await api('scene_manage', {
+            action: 'delete_turn',
+            scene_id: scene.scene_id,
+            turn_id: t.turn_id,
+            expected_revision: selectedScene?.revision,
+          });
+          populateSceneForm(res.scene);
+          banner(`Removed turn ${t.turn_id}.`);
+          await refresh();
+        } catch (error) {
+          banner(error.message, true);
+        }
+      });
+    });
+
+    actions.append(retakeBtn, scoreBtn, delBtn);
+    card.append(hdr, line, meter, actions);
+    box.append(card);
+  }
+}
+
+function renderQualityReport(report) {
+  lastQualityReport = report;
+  const panel = $('quality-panel');
+  if (!panel) return;
+  if (!report) {
+    panel.hidden = true;
+    return;
+  }
+  panel.hidden = false;
+  const vp = $('qs-verdict-pill');
+  vp.textContent = `${report.verdict} · ${Number(report.score).toFixed(3)}`;
+  vp.dataset.tone = verdictTone(report.verdict);
+
+  const sp = $('qs-sync-pill');
+  sp.textContent = report.has_syncnet ? 'SyncNet: Active' : 'SyncNet: CPU Offset Only';
+  sp.dataset.tone = report.has_syncnet ? 'ok' : 'warn';
+
+  const ip = $('qs-id-pill');
+  ip.textContent = report.has_arcface ? 'ArcFace: Active' : 'ArcFace: Pack Not Installed';
+  ip.dataset.tone = report.has_arcface ? 'ok' : 'warn';
+
+  const metrics = $('qs-metrics');
+  metrics.replaceChildren(
+    makeMetricCard('Score', Number(report.score).toFixed(3)),
+    makeMetricCard('Coverage', `${Math.round(Number(report.coverage || 0) * 100)}%`),
+    makeMetricCard('Defects', String((report.defects || []).length)),
+    makeMetricCard('A/V Offset', `${Number(report.summary?.stream_offset_s || 0).toFixed(4)}s`),
+  );
+
+  const axesBox = $('qs-axes');
+  axesBox.replaceChildren();
+  for (const ax of report.axes || []) {
+    const row = document.createElement('div');
+    row.className = 'item item-static';
+    const nm = document.createElement('strong');
+    nm.textContent = ax.axis;
+    const val = document.createElement('span');
+    val.className = 'pill num';
+    val.textContent = ax.status === 'measured' ? `${Number(ax.score).toFixed(3)}` : 'unavailable';
+    val.dataset.tone = ax.status === 'measured' ? (ax.score >= 0.8 ? 'ok' : 'warn') : '';
+    row.append(nm, val);
+    axesBox.append(row);
+  }
+
+  const defBox = $('qs-defects');
+  defBox.replaceChildren();
+  for (const d of report.defects || []) {
+    const item = document.createElement('div');
+    item.className = 'notice';
+    item.dataset.tone = d.severity === 'hard_fail' || d.severity === 'error' ? 'danger' : 'warn';
+    item.textContent = `[${d.severity}] ${d.code}: ${d.message}`;
+    defBox.append(item);
+  }
+}
+
+async function handleRetakeTurn(sceneId, turnId) {
+  await runBusy(async () => {
+    try {
+      banner(`Retaking turn ${turnId}…`);
+      const res = await api('scene_render', {
+        scene_id: sceneId,
+        mode: 'render_turns',
+        turn_ids: [turnId],
+        force_rerender: true,
+      });
+      if (selectedScene?.scene_id === sceneId && res.turns?.length) {
+        const prevTurns = selectedScene.last_render?.turns || [];
+        const updatedTurn = res.turns[0];
+        const merged = prevTurns.some((t) => t.turn_id === turnId)
+          ? prevTurns.map((t) => (t.turn_id === turnId ? updatedTurn : t))
+          : [...prevTurns, updatedTurn];
+        selectedScene = {
+          ...selectedScene,
+          last_render: { ...(selectedScene.last_render || {}), turns: merged },
+        };
+        renderTurnTimeline(selectedScene);
+      }
+      banner(`Retake complete for ${turnId} (${res.cache_misses} rendered, ${res.cache_hits} cached). Click Render Scene to rebuild master.`);
+      await refresh();
+    } catch (error) {
+      banner(error.message, true);
+    }
+  });
+}
+
+async function handleQualityScore(sceneId, turnId = '') {
+  await runBusy(async () => {
+    try {
+      banner('Scoring quality across all 7 axes…');
+      const payload = { scene_id: sceneId, profile: 'web' };
+      if (turnId) payload.turn_id = turnId;
+      const report = await api('quality_score', payload);
+      renderQualityReport(report);
+      banner(`Quality score: ${report.verdict} (${Number(report.score).toFixed(3)}, coverage ${Math.round(report.coverage * 100)}%).`);
+      const full = await api('scene_manage', { action: 'get', scene_id: sceneId });
+      populateSceneForm(full.scene);
+      await refresh();
+    } catch (error) {
+      banner(error.message, true);
+    }
+  });
+}
+
+function renderPackStore() {
+  const box = $('pack-store-list');
+  if (!box) return;
+  box.replaceChildren();
+  const packs = packCatalog.packs || [];
+  if (!packs.length) {
+    const empty = document.createElement('div');
+    empty.className = 'muted-empty';
+    empty.textContent = 'No packs discovered in catalog.';
+    box.append(empty);
+    return;
+  }
+  for (const p of packs) {
+    const card = document.createElement('article');
+    card.className = 'pack-card';
+
+    const hdr = document.createElement('div');
+    hdr.className = 'row row-between';
+    const name = document.createElement('strong');
+    name.textContent = p.name;
+    const statusPill = document.createElement('span');
+    statusPill.className = 'pill';
+    statusPill.textContent = p.installed ? 'Installed' : (p.legacy_runtime_ready ? 'Runtime Ready' : `Tier ${p.recommended_tier}`);
+    statusPill.dataset.tone = p.installed || p.legacy_runtime_ready ? 'ok' : '';
+    hdr.append(name, statusPill);
+
+    const licRow = document.createElement('div');
+    licRow.className = 'row';
+    const licPill = document.createElement('span');
+    licPill.className = 'pill';
+    licPill.textContent = p.license_badge || p.license;
+    licPill.dataset.tone = outputUseTone(p.output_use);
+    const sizePill = document.createElement('span');
+    sizePill.className = 'pill num';
+    sizePill.textContent = `${p.size_mb} MB · ${p.group}`;
+    licRow.append(licPill, sizePill);
+
+    const desc = document.createElement('div');
+    desc.className = 'engine-meta';
+    desc.textContent = p.summary || '';
+
+    const actions = document.createElement('div');
+    actions.className = 'row';
+    const checkBtn = document.createElement('button');
+    checkBtn.type = 'button';
+    checkBtn.className = 'btn btn-sm';
+    checkBtn.textContent = 'Verify Status';
+    checkBtn.addEventListener('click', async () => {
+      try {
+        const st = await api('pack_manage', { action: 'status', pack_id: p.pack_id, verify_hashes: true });
+        banner(`Pack ${p.pack_id}: ${st.status} (${st.license_badge})`);
+      } catch (error) {
+        banner(error.message, true);
+      }
+    });
+    actions.append(checkBtn);
+
+    if (p.installed) {
+      const rmBtn = document.createElement('button');
+      rmBtn.type = 'button';
+      rmBtn.className = 'btn btn-sm btn-danger';
+      rmBtn.textContent = 'Remove Pack';
+      rmBtn.addEventListener('click', async () => {
+        await runBusy(async () => {
+          try {
+            await api('pack_manage', { action: 'remove', pack_id: p.pack_id });
+            banner(`Removed pack ${p.pack_id}.`);
+            await refresh();
+          } catch (error) {
+            banner(error.message, true);
+          }
+        });
+      });
+      actions.append(rmBtn);
+    }
+
+    card.append(hdr, licRow, desc, actions);
+    box.append(card);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Legacy Audio Inspect, Batch Plan, Engines & Sessions Renderers
+// ---------------------------------------------------------------------------
 
 function syncAudioSourceField() {
   const mode = $('ai-source')?.value || 'session';
@@ -309,6 +828,8 @@ function renderActiveBatchPlan(plan) {
   const summaryEl = $('bp-summary');
   const tableWrap = $('bp-table-wrap');
   const tbody = $('bp-shots-body');
+  const toSceneBtn = $('btn-bp-to-scene');
+  if (toSceneBtn) toSceneBtn.hidden = !plan;
   if (!plan) {
     summaryEl.replaceChildren();
     summaryEl.hidden = true;
@@ -518,7 +1039,7 @@ function renderSessions() {
   if (!sessions.length) {
     const d = document.createElement('div');
     d.className = 'muted-empty';
-    d.textContent = 'No sessions yet. Fill the editor and click Save Session.';
+    d.textContent = 'No legacy sessions yet.';
     box.appendChild(d);
     return;
   }
@@ -566,6 +1087,10 @@ function renderRenders() {
     box.appendChild(row);
   }
 }
+
+// ---------------------------------------------------------------------------
+// Event Wiring
+// ---------------------------------------------------------------------------
 
 async function handleInstall(backend) {
   const lic = $(`lic-${backend}`);
@@ -631,10 +1156,275 @@ for (const id of SESSION_FIELD_IDS) {
   field.addEventListener('change', () => { formDirty = true; });
 }
 
+for (const id of SPEAKER_FIELD_IDS) {
+  const field = $(id);
+  if (!field) continue;
+  field.addEventListener('input', () => { speakerDirty = true; });
+  field.addEventListener('change', () => { speakerDirty = true; });
+}
+
+for (const id of SCENE_FIELD_IDS) {
+  const field = $(id);
+  if (!field) continue;
+  field.addEventListener('input', () => { sceneDirty = true; });
+  field.addEventListener('change', () => { sceneDirty = true; });
+}
+
+$('btn-speaker-new')?.addEventListener('click', () => {
+  populateSpeakerForm(null);
+  renderSpeakers();
+});
+
+$('btn-spk-save')?.addEventListener('click', async () => {
+  await runBusy(async () => {
+    try {
+      const portraitVal = $('spk-portrait').value.trim();
+      const voiceIdVal = $('spk-voice-id').value.trim();
+      const isSampleRef = voiceIdVal.startsWith('sha256:') || voiceIdVal.startsWith('rmm:');
+      const payload = {
+        action: selectedSpeaker ? 'update' : 'create',
+        name: $('spk-name').value.trim(),
+        bbox_shift: Number($('spk-bbox').value) || 0,
+        consent_recorded: $('spk-consent').checked,
+        consent_note: $('spk-consent-note').value.trim(),
+        portrait_ref: portraitVal.startsWith('rmm:') ? '' : portraitVal,
+        portrait_bus_ref: portraitVal.startsWith('rmm:') ? portraitVal : '',
+        voice_profile: {
+          engine: $('spk-voice-engine').value,
+          voice_id: isSampleRef ? '' : voiceIdVal,
+          sample_ref: isSampleRef ? voiceIdVal : '',
+        },
+      };
+      if (selectedSpeaker) {
+        payload.speaker_id = selectedSpeaker.speaker_id;
+        payload.expected_revision = selectedSpeaker.revision;
+      }
+      const res = await api('speaker_manage', payload);
+      populateSpeakerForm(res.speaker);
+      banner(`Saved speaker "${res.speaker.name}" (rev ${res.revision}).`);
+      await refresh();
+    } catch (error) {
+      banner(error.message, true);
+    }
+  });
+});
+
+$('btn-spk-delete')?.addEventListener('click', async () => {
+  if (!selectedSpeaker) return;
+  await runBusy(async () => {
+    try {
+      await api('speaker_manage', { action: 'delete', speaker_id: selectedSpeaker.speaker_id });
+      banner(`Deleted speaker "${selectedSpeaker.name}".`);
+      populateSpeakerForm(null);
+      await refresh();
+    } catch (error) {
+      banner(error.message, true);
+    }
+  });
+});
+
+$('btn-scene-new')?.addEventListener('click', () => {
+  populateSceneForm(null);
+  renderQualityReport(null);
+  renderSceneList();
+});
+
+$('btn-scn-save')?.addEventListener('click', async () => {
+  await runBusy(async () => {
+    try {
+      const [wStr, hStr] = ($('scn-res').value || '1280x720').split('x');
+      const [numStr, denStr] = ($('scn-fps').value || '25/1').split('/');
+      const payload = {
+        action: selectedScene ? 'update' : 'create',
+        name: $('scn-name').value.trim() || 'Talking Scene',
+        layout: $('scn-layout').value,
+        engine: $('scn-engine').value,
+        width: Number(wStr) || 1280,
+        height: Number(hStr) || 720,
+        fps_num: Number(numStr) || 25,
+        fps_den: Number(denStr) || 1,
+      };
+      if (selectedScene) {
+        payload.scene_id = selectedScene.scene_id;
+        payload.expected_revision = selectedScene.revision;
+      }
+      const res = await api('scene_manage', payload);
+      populateSceneForm(res.scene);
+      banner(`Saved scene "${res.scene.name}" (rev ${res.revision}).`);
+      await refresh();
+    } catch (error) {
+      banner(error.message, true);
+    }
+  });
+});
+
+$('btn-trn-guide')?.addEventListener('click', async () => {
+  const text = $('trn-text').value.trim();
+  if (!text) {
+    banner('Enter dialogue text for the turn before synthesizing a guide WAV.', true);
+    return;
+  }
+  await runBusy(async () => {
+    try {
+      const dur = Number($('trn-dur').value);
+      const clampedDur = Number.isFinite(dur) && dur >= 0.5 ? Math.min(120, dur) : undefined;
+      const res = await api('voice_generate', {
+        mode: 'synth_guide',
+        text,
+        speaker_id: $('trn-speaker').value || undefined,
+        duration_s: clampedDur,
+      });
+      $('trn-audio').value = res.audio_ref;
+      $('trn-dur').value = String(res.duration_s);
+      banner(`Synthesized guide WAV ${res.audio_ref.slice(0, 18)}… (${res.duration_s}s).`);
+    } catch (error) {
+      banner(error.message, true);
+    }
+  });
+});
+
+$('btn-trn-add')?.addEventListener('click', async () => {
+  if (!selectedScene) {
+    banner('Save or select a scene before adding turns.', true);
+    return;
+  }
+  await runBusy(async () => {
+    try {
+      const res = await api('scene_manage', {
+        action: 'add_turn',
+        scene_id: selectedScene.scene_id,
+        expected_revision: selectedScene.revision,
+        speaker_id: $('trn-speaker').value,
+        text: $('trn-text').value.trim(),
+        audio_ref: $('trn-audio').value.trim(),
+        layout_override: $('trn-layout').value,
+        duration_s: Number($('trn-dur').value) || 2.0,
+      });
+      populateSceneForm(res.scene);
+      $('trn-text').value = '';
+      $('trn-audio').value = '';
+      banner(`Added turn (${res.scene.turn_count} total).`);
+      await refresh();
+    } catch (error) {
+      banner(error.message, true);
+    }
+  });
+});
+
+$('btn-scn-plan')?.addEventListener('click', async () => {
+  if (!selectedScene) {
+    banner('Select a scene first.', true);
+    return;
+  }
+  try {
+    const plan = await api('scene_render', {
+      scene_id: selectedScene.scene_id,
+      mode: 'plan',
+      engine: $('scn-engine').value,
+      layout: $('scn-layout').value,
+    });
+    const box = $('scn-render-summary');
+    box.replaceChildren(
+      makeMetricCard('Turns', String(plan.turn_count)),
+      makeMetricCard('Cache Hits', String(plan.cache_hits)),
+      makeMetricCard('To Render', String(plan.cache_misses)),
+      makeMetricCard('Job Cards', String((plan.job_cards || []).length)),
+    );
+    box.hidden = false;
+    banner(`Render plan: ${plan.cache_hits} cached, ${plan.cache_misses} uncached, ${(plan.job_cards || []).length} job card(s).`);
+  } catch (error) {
+    banner(error.message, true);
+  }
+});
+
+$('btn-scn-render')?.addEventListener('click', async () => {
+  if (!selectedScene) {
+    banner('Select a scene first.', true);
+    return;
+  }
+  const btn = $('btn-scn-render');
+  if (btn) btn.disabled = true;
+  await runBusy(async () => {
+    try {
+      banner(`Rendering multi-speaker scene "${selectedScene.name}"…`);
+      const res = await api('scene_render', {
+        scene_id: selectedScene.scene_id,
+        mode: 'render',
+        engine: $('scn-engine').value,
+        layout: $('scn-layout').value,
+      });
+      const box = $('scn-render-summary');
+      box.replaceChildren(
+        makeMetricCard('Duration', `${Number(res.duration_s).toFixed(2)}s`),
+        makeMetricCard('Cache Hits', `${res.cache_hits}/${res.turn_count}`),
+        makeMetricCard('Encoder', res.encoder),
+        makeMetricCard('Markers', `${res.word_marker_count}w / ${res.turn_marker_count}t`),
+      );
+      box.hidden = false;
+      banner(`Scene rendered (${res.relative_path}, ${res.cache_hits} cache hit(s), ${res.cache_misses} rendered).`);
+      const full = await api('scene_manage', { action: 'get', scene_id: selectedScene.scene_id });
+      populateSceneForm(full.scene);
+      await refresh();
+    } catch (error) {
+      banner(error.message, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+});
+
+$('btn-scn-score')?.addEventListener('click', async () => {
+  if (!selectedScene) {
+    banner('Select a rendered scene first.', true);
+    return;
+  }
+  await handleQualityScore(selectedScene.scene_id);
+});
+
+$('btn-send-video')?.addEventListener('click', async () => {
+  if (!selectedScene) {
+    banner('Select and render a scene before sending to Video Studio.', true);
+    return;
+  }
+  await runBusy(async () => {
+    try {
+      const res = await api('send_to_video', { scene_id: selectedScene.scene_id });
+      banner(`Published to Media Bus: ${res.bus_ref} (${res.clip_count} clips, ${res.voice_count} voices, ${res.marker_count} markers, OTIO ready, ${res.output_use}).`);
+      const full = await api('scene_manage', { action: 'get', scene_id: selectedScene.scene_id });
+      populateSceneForm(full.scene);
+      await refresh();
+    } catch (error) {
+      banner(error.message, true);
+    }
+  });
+});
+
+$('btn-bp-to-scene')?.addEventListener('click', async () => {
+  if (!activeBatchPlan?.id) return;
+  await runBusy(async () => {
+    try {
+      const res = await api('scene_manage', {
+        action: 'from_batch_plan',
+        plan_id: activeBatchPlan.id,
+        layout: 'split',
+      });
+      populateSceneForm(res.scene);
+      banner(`Converted batch plan to multi-speaker scene "${res.scene.name}" (${res.scene.turn_count} turns).`);
+      await refresh();
+      $('multi-studio-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } catch (error) {
+      banner(error.message, true);
+    }
+  });
+});
+
 $('btn-conflict-reload')?.addEventListener('click', () => reloadSelectedSession());
 $('btn-conflict-dismiss')?.addEventListener('click', () => clearConflictBanner());
 
 $('btn-refresh').addEventListener('click', () => refresh().catch((e) => banner(e.message, true)));
+$('btn-scenes')?.addEventListener('click', () => {
+  $('multi-studio-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+});
 $('btn-prep')?.addEventListener('click', () => {
   $('studio-prep-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 });
@@ -642,6 +1432,8 @@ $('btn-engines').addEventListener('click', () => {
   $('engines-panel').scrollIntoView({ behavior: 'smooth', block: 'start' });
 });
 $('btn-engines-refresh').addEventListener('click', () => refreshInstallStatusOnly());
+$('btn-packs')?.addEventListener('click', () => { $('drawer-packs').hidden = false; });
+$('close-packs')?.addEventListener('click', () => { $('drawer-packs').hidden = true; });
 $('btn-runtime').addEventListener('click', () => { $('drawer-rt').hidden = false; });
 $('close-rt').addEventListener('click', () => { $('drawer-rt').hidden = true; });
 
@@ -754,6 +1546,7 @@ $('btn-new').addEventListener('click', () => {
   resetMotion();
   renderSessions();
 });
+
 $('btn-save').addEventListener('click', async () => {
   await runBusy(async () => {
     try {
@@ -810,8 +1603,10 @@ function jobOptions() {
     }
     options.driving_ref = $('s-driving').value.trim();
     options.motion = {
-      region: $('s-region').value, strength: $('s-strength').valueAsNumber,
-      eye_retargeting: $('s-eye').checked, lip_retargeting: $('s-lip').checked,
+      region: $('s-region').value,
+      strength: $('s-strength').valueAsNumber,
+      eye_retargeting: $('s-eye').checked,
+      lip_retargeting: $('s-lip').checked,
     };
   }
   return options;
@@ -872,7 +1667,7 @@ $('btn-render').addEventListener('click', async () => {
 });
 
 async function performLiveSync() {
-  if (liveSyncInFlight || isBusy()) {
+  if (liveSyncInFlight || isBusy() || isFocusInEditor()) {
     pendingLiveSync = true;
     return;
   }
@@ -882,6 +1677,27 @@ async function performLiveSync() {
     await refresh();
     if (activeBatchPlan?.id && !batchPlans.some((p) => p.id === activeBatchPlan.id)) {
       renderActiveBatchPlan(null);
+    }
+    if (selectedScene?.scene_id) {
+      const updatedScene = sceneList.find((s) => s.scene_id === selectedScene.scene_id);
+      if (!updatedScene) {
+        populateSceneForm(null);
+      } else if (updatedScene.revision !== selectedScene.revision) {
+        if (sceneDirty) {
+          banner(`Scene "${updatedScene.name}" updated remotely to rev ${updatedScene.revision}; unsaved local scene edits preserved.`);
+        } else {
+          const fresh = await api('scene_manage', { action: 'get', scene_id: updatedScene.scene_id });
+          if (!sceneDirty) populateSceneForm(fresh.scene);
+        }
+      }
+    }
+    if (selectedSpeaker?.speaker_id) {
+      const updatedSpk = speakers.find((s) => s.speaker_id === selectedSpeaker.speaker_id);
+      if (!updatedSpk) {
+        populateSpeakerForm(null);
+      } else if (updatedSpk.revision !== selectedSpeaker.revision && !speakerDirty) {
+        populateSpeakerForm(updatedSpk);
+      }
     }
     if (!selected?.id) {
       if (remoteConflict) clearConflictBanner();
@@ -921,25 +1737,45 @@ async function performLiveSync() {
     banner(error.message, true);
   } finally {
     liveSyncInFlight = false;
-    if (pendingLiveSync && !isBusy()) {
+    if (pendingLiveSync && !isBusy() && !isFocusInEditor()) {
       scheduleLiveSync();
     }
   }
 }
 
 function scheduleLiveSync() {
-  if (isBusy() || liveSyncInFlight) {
+  if (isBusy() || liveSyncInFlight || isFocusInEditor()) {
     pendingLiveSync = true;
     return;
   }
   queueMicrotask(() => {
-    if (!isBusy() && !liveSyncInFlight) {
+    if (!isBusy() && !liveSyncInFlight && !isFocusInEditor()) {
       performLiveSync();
     } else {
       pendingLiveSync = true;
     }
   });
 }
+
+window.addEventListener('blur', () => {
+  if (pendingLiveSync && !isBusy() && !liveSyncInFlight) {
+    setTimeout(() => {
+      if (pendingLiveSync && !isBusy() && !liveSyncInFlight && !isFocusInEditor()) {
+        performLiveSync();
+      }
+    }, 0);
+  }
+});
+
+document.addEventListener('focusout', () => {
+  if (pendingLiveSync && !isBusy() && !liveSyncInFlight) {
+    setTimeout(() => {
+      if (pendingLiveSync && !isBusy() && !liveSyncInFlight && !isFocusInEditor()) {
+        performLiveSync();
+      }
+    }, 0);
+  }
+});
 
 window.addEventListener('beforeunload', () => stopInstallPolling());
 

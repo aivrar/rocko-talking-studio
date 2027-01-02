@@ -17,6 +17,7 @@ import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import rocko_media  # noqa: E402
 from store import Fail  # noqa: E402
 
 try:
@@ -268,10 +269,50 @@ def runtime(app: Path):
     return py, miss
 
 
-def build_cmd(py, cfg, out, bbox, fps):
-    # UNVERIFIED upstream call: MuseTalk flags may differ by version. Kept in this one function.
-    return [str(py), "-m", "scripts.inference", "--inference_config", str(cfg), "--result_dir", str(out),
-            "--bbox_shift", str(bbox), "--fps", str(fps)]
+def resolve_cuda_visible_devices(
+    gpu_device: object = None,
+    gpu_uuid: object = None,
+    base_env: dict[str, str] | None = None,
+) -> str | None:
+    """Resolve CUDA_VISIBLE_DEVICES without EVER clobbering a host-leased GPU UUID with '0'."""
+    source_env = os.environ if base_env is None else base_env
+    raw_dev = "" if gpu_device in (None, "") else str(gpu_device).strip()
+    if raw_dev.lower() == "cpu":
+        return ""
+    # 1. Explicit ctx["gpu_uuid"] always takes priority.
+    if gpu_uuid not in (None, ""):
+        val = str(gpu_uuid).strip()
+        if val.lower().startswith("cuda:"):
+            val = val[5:].strip()
+        if val:
+            return val
+    # 2. Host-injected ROCKO_APP_GPU_UUID takes priority over logical cuda:0.
+    host_uuid = str(source_env.get("ROCKO_APP_GPU_UUID") or "").strip()
+    if host_uuid:
+        return host_uuid
+    # 3. Inherited CUDA_VISIBLE_DEVICES from the host GPU lease.
+    inherited = str(source_env.get("CUDA_VISIBLE_DEVICES") or "").strip()
+    cleaned = raw_dev[5:].strip() if raw_dev.lower().startswith("cuda:") else raw_dev
+    if inherited:
+        # Never overwrite an already-scoped host GPU lease with logical cuda:0 / 0!
+        if not cleaned or cleaned == "0":
+            return inherited
+        if inherited.upper().startswith(("GPU-", "MIG-")) and cleaned.isdigit():
+            return inherited
+        if cleaned.upper().startswith(("GPU-", "MIG-")):
+            return cleaned
+        return cleaned
+    return cleaned or None
+
+
+def build_cmd(py, cfg, out, bbox, fps, *, source_dir=None):
+    """Build explicit MuseTalk command validated against installed scripts/inference.py."""
+    from engines import musetalk as _mt
+
+    return _mt.build_cmd(py, cfg, out, bbox, fps, source_dir=source_dir)
+
+
+_DEFAULT_BUILD_CMD = build_cmd
 
 
 def _stop(p):
@@ -326,24 +367,31 @@ def _stop_group(p: subprocess.Popen) -> None:
         pass
 
 
-def run_engine(app, cmd, cwd, log_id, gpu_device, progress, label, timeout):
+def run_engine(app, cmd, cwd, log_id, gpu_device, progress, label, timeout, *, gpu_uuid=None, total_duration_s=None):
+    from engines import parse_engine_progress
+
     cache = local_path(app, "data", "runtime", "cache")
     logs = local_path(app, "data", "logs")
     for subdir in ("tmp", "hf", "torch", "pip", "xdg", "mpl", "cuda"):
         local_path(cache, subdir).mkdir(parents=True, exist_ok=True)
     logs.mkdir(parents=True, exist_ok=True)
-    env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "CUDA_VISIBLE_DEVICES") if k in os.environ}
+    env = {
+        k: os.environ[k]
+        for k in ("PATH", "SYSTEMROOT", "CUDA_VISIBLE_DEVICES", "ROCKO_APP_GPU_UUID", "ROCKO_APP_GPU_DEVICE")
+        if k in os.environ
+    }
     c = str(cache)
     env.update(HOME=c, USERPROFILE=c, LOCALAPPDATA=c, APPDATA=c,
                TMPDIR=c + "/tmp", TEMP=c + "/tmp", TMP=c + "/tmp",
                HF_HOME=c + "/hf", TORCH_HOME=c + "/torch", PIP_CACHE_DIR=c + "/pip",
                XDG_CACHE_HOME=c + "/xdg", MPLCONFIGDIR=c + "/mpl", CUDA_CACHE_PATH=c + "/cuda",
                HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1")
-    if gpu_device not in (None, ""):
-        raw_dev = str(gpu_device).strip()
-        cleaned = raw_dev[5:] if raw_dev.lower().startswith("cuda:") else raw_dev
-        if cleaned:
-            env["CUDA_VISIBLE_DEVICES"] = cleaned
+    resolved_cuda = resolve_cuda_visible_devices(gpu_device, gpu_uuid, base_env=os.environ)
+    if resolved_cuda is not None:
+        env["CUDA_VISIBLE_DEVICES"] = resolved_cuda
+        if resolved_cuda.upper().startswith(("GPU-", "MIG-")):
+            env["ROCKO_APP_GPU_UUID"] = resolved_cuda
+            env["ROCKO_APP_GPU_DEVICE"] = "cuda:0"
     t0 = time.monotonic()
     popen_kwargs = {
         "cwd": str(cwd),
@@ -355,25 +403,55 @@ def run_engine(app, cmd, cwd, log_id, gpu_device, progress, label, timeout):
         popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     else:
         popen_kwargs["start_new_session"] = True
-    with local_path(logs, log_id + ".log").open("wb") as log:
+    log_path = local_path(logs, log_id + ".log")
+    last_pct = 5
+    last_stage = label + " running"
+    read_offset = 0
+
+    def _consume_log_progress() -> None:
+        nonlocal last_pct, last_stage, read_offset
+        if not log_path.is_file() or log_path.is_symlink():
+            return
+        try:
+            with log_path.open("rb") as rfh:
+                rfh.seek(read_offset)
+                chunk = rfh.read(65536)
+                if not chunk:
+                    return
+                read_offset += len(chunk)
+        except OSError:
+            return
+        text = chunk.decode("utf-8", errors="replace")
+        for raw_line in re.split(r"[\r\n]+", text):
+            pct, stage = parse_engine_progress(raw_line, total_duration_s=total_duration_s)
+            if pct is not None or stage is not None:
+                if pct is not None and pct >= last_pct:
+                    last_pct = min(99, pct)
+                if stage:
+                    last_stage = f"{label}: {sanitize_log_text(stage, max_bytes=120)}"
+                progress(last_pct, last_stage)
+
+    with log_path.open("wb") as log:
         try:
             p = subprocess.Popen(cmd, stdout=log, **popen_kwargs)
         except OSError as e:
             raise Fail("talk.spawn_failed", "could not start runtime: %s" % e.__class__.__name__)
+        progress(last_pct, last_stage)
         try:
             while p.poll() is None:
                 el = time.monotonic() - t0
                 if el > timeout:
                     raise Fail("talk.timeout", "render exceeded %d s and was stopped" % timeout)
-                progress(min(90, 5 + int(el / 10)), label + " running")
+                _consume_log_progress()
                 time.sleep(POLL)
+            _consume_log_progress()
         finally:
             _stop_group(p)
     if p.returncode != 0:
         raise Fail("talk.render_failed", f"{label} exited with {p.returncode}; see data/logs/{log_id}.log")
 
 
-def render(app, avatar, audio, bbox, fps, rid, gpu_device, progress, timeout=3500):
+def render(app, avatar, audio, bbox, fps, rid, gpu_device, progress, timeout=3500, *, gpu_uuid=None):
     app = local_path(app)
     py, miss = runtime(app)
     if miss:
@@ -386,7 +464,11 @@ def render(app, avatar, audio, bbox, fps, rid, gpu_device, progress, timeout=350
     cfg = local_path(out.parent, "cfg.yaml")  # JSON is valid YAML
     cfg.write_text(json.dumps({"task_0": {"video_path": str(avatar), "audio_path": str(audio),
                                           "bbox_shift": bbox}}), encoding="utf-8")
-    run_engine(app, build_cmd(py, cfg, out, bbox, fps), source, rid, gpu_device, progress, "MuseTalk", timeout)
+    if build_cmd is _DEFAULT_BUILD_CMD:
+        cmd = build_cmd(py, cfg, out, bbox, fps, source_dir=source)
+    else:
+        cmd = build_cmd(py, cfg, out, bbox, fps)
+    run_engine(app, cmd, source, rid, gpu_device, progress, "MuseTalk", timeout, gpu_uuid=gpu_uuid)
     vids = sorted(
         (
             p for p in out.rglob("*.mp4")
@@ -462,13 +544,13 @@ def _bound_log_tail(
             line = line[:max_chars]
         cleaned.append(line)
     tail = cleaned[-max_lines:]
-    while tail and len(json.dumps(tail).encode("utf-8")) > max_bytes:
+    while tail and rocko_media.utf8_and_ascii_json_bytes(tail) > max_bytes:
         if len(tail) > 1:
             tail.pop(0)
         else:
-            # Trim single oversized line until its JSON encoding fits.
+            # Trim single oversized line until both UTF-8 and ASCII JSON encodings fit.
             cur = tail[0]
-            while cur and len(json.dumps([cur]).encode("utf-8")) > max_bytes:
+            while cur and rocko_media.utf8_and_ascii_json_bytes([cur]) > max_bytes:
                 cur = cur[: max(0, len(cur) - 16)]
             tail = [cur] if cur else []
             break
