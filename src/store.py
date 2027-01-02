@@ -1,5 +1,5 @@
 """SQLite access for talk_* tables. Each change bumps the host watermark in the same transaction."""
-import contextlib, hashlib, json, re, sqlite3, time, uuid
+import contextlib, hashlib, json, os, re, sqlite3, time, uuid
 from pathlib import Path
 
 REF = re.compile(r"^(|sha256:[0-9a-f]{64})$")
@@ -77,6 +77,14 @@ def sha256_file(p):
     with Path(p).open("rb") as f:
         for b in iter(lambda: f.read(1 << 20), b""):
             d.update(b)
+        fadvise = getattr(os, "posix_fadvise", None)
+        dontneed = getattr(os, "POSIX_FADV_DONTNEED", None)
+        if fadvise is not None and dontneed is not None:
+            try:
+                if os.fstat(f.fileno()).st_size >= (4 << 20):
+                    fadvise(f.fileno(), 0, 0, dontneed)
+            except (OSError, ValueError):
+                pass
     return d.hexdigest()
 
 
